@@ -1,0 +1,196 @@
+<!-- SecureVault - Options / Settings Page -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SecureVault - Settings</title>
+  <link rel="stylesheet" href="../panels/styles.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="settings-container">
+    <!-- Header -->
+    <header class="settings-header">
+      <div class="header-logo">
+        <img src="../icons/lockIcon.png" alt="SecureVault">
+        <h1>SecureVault Settings</h1>
+      </div>
+      <button id="back-to-panel" class="btn btn-secondary">← Back</button>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="settings-nav">
+      <button class="settings-tab active" data-tab="account">👤 Account</button>
+      <button class="settings-tab" data-tab="security">🔒 Security</button>
+      <button class="settings-tab" data-tab="preferences">⚙️ Preferences</button>
+      <button class="settings-tab" data-tab="data">📦 Data</button>
+    </nav>
+
+    <!-- Account Tab -->
+    <div class="settings-tab-content active" id="tab-account">
+      <div class="settings-card">
+        <h2 class="card-title">Account Information</h2>
+        <form id="account-form">
+          <div class="form-group">
+            <label for="account-username" class="form-label">Username</label>
+            <input type="text" id="account-username" class="form-input" readonly>
+          </div>
+          <div class="form-group">
+            <label for="account-email" class="form-label">Email</label>
+            <input type="email" id="account-email" class="form-input">
+          </div>
+          <div class="form-group">
+            <label for="account-first-name" class="form-label">First Name</label>
+            <input type="text" id="account-first-name" class="form-input">
+          </div>
+          <div class="form-group">
+            <label for="account-last-name" class="form-label">Last Name</label>
+            <input type="text" id="account-last-name" class="form-input">
+          </div>
+          <button type="submit" class="btn btn-primary">Save Changes</button>
+        </form>
+      </div>
+
+      <div class="settings-card">
+        <h2 class="card-title">Change Master Password</h2>
+        <form id="change-password-form">
+          <div class="form-group">
+            <label for="current-password" class="form-label">Current Master Password</label>
+            <input type="password" id="current-password" class="form-input" required>
+          </div>
+          <div class="form-group">
+            <label for="new-password" class="form-label">New Master Password</label>
+            <input type="password" id="new-password" class="form-input" required>
+            <div class="password-strength" id="new-password-strength" style="display: none;">
+              <div class="strength-bar"><div class="strength-fill" id="new-strength-fill"></div></div>
+              <span class="strength-text" id="new-strength-text"></span>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="confirm-new-password" class="form-label">Confirm New Password</label>
+            <input type="password" id="confirm-new-password" class="form-input" required>
+          </div>
+          <button type="submit" class="btn btn-primary">Update Password</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Security Tab -->
+    <div class="settings-tab-content hidden" id="tab-security">
+      <div class="settings-card">
+        <h2 class="card-title">Security Questions</h2>
+        <p class="card-description">Update your master account security question answers</p>
+        <form id="security-questions-form">
+          <div id="security-questions-container">
+            <!-- Loaded dynamically -->
+          </div>
+          <button type="submit" class="btn btn-primary mt-2">Update Answers</button>
+        </form>
+      </div>
+
+      <div class="settings-card">
+        <h2 class="card-title">Master Encryption Key</h2>
+        <p class="card-description">Your master key is used to encrypt/decrypt credentials locally. Keep it secure and store it safely for multi-device setup.</p>
+        <div class="master-key-display">
+          <code id="master-key-value" class="master-key-code">••••••••••••••••</code>
+          <div class="master-key-actions">
+            <button id="show-master-key" class="btn btn-secondary btn-sm">Show Key</button>
+            <button id="copy-master-key" class="btn btn-secondary btn-sm">Copy Key</button>
+            <button id="export-master-key" class="btn btn-secondary btn-sm">Export Key</button>
+          </div>
+        </div>
+        <div class="warning-box mt-2">
+          <strong>⚠️ Warning:</strong> Never share your master key with anyone. If lost, your encrypted credentials cannot be recovered.
+        </div>
+      </div>
+
+      <div class="settings-card">
+        <h2 class="card-title">Session & Login History</h2>
+        <div id="login-history-container">
+          <!-- Loaded dynamically -->
+        </div>
+      </div>
+    </div>
+
+    <!-- Preferences Tab -->
+    <div class="settings-tab-content hidden" id="tab-preferences">
+      <div class="settings-card">
+        <h2 class="card-title">Session Settings</h2>
+        <div class="form-group">
+          <label for="session-timeout" class="form-label">Auto-lock after (minutes)</label>
+          <select id="session-timeout" class="form-select">
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30" selected>30 minutes</option>
+            <option value="60">1 hour</option>
+            <option value="0">Never</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="settings-card">
+        <h2 class="card-title">Password Generator Defaults</h2>
+        <div class="form-group">
+          <label for="default-password-length" class="form-label">Default password length</label>
+          <input type="number" id="default-password-length" class="form-input" min="8" max="64" value="20">
+        </div>
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="use-uppercase" checked>
+            <span>Include uppercase letters</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="use-numbers" checked>
+            <span>Include numbers</span>
+          </label>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="use-symbols" checked>
+            <span>Include symbols</span>
+          </label>
+        </div>
+        <button id="save-preferences" class="btn btn-primary">Save Preferences</button>
+      </div>
+    </div>
+
+    <!-- Data Tab -->
+    <div class="settings-tab-content hidden" id="tab-data">
+      <div class="settings-card">
+        <h2 class="card-title">Export Credentials</h2>
+        <p class="card-description">Download all your credentials as an encrypted JSON file</p>
+        <button id="export-credentials" class="btn btn-primary">📤 Export All Credentials</button>
+      </div>
+
+      <div class="settings-card">
+        <h2 class="card-title">Import Credentials</h2>
+        <p class="card-description">Import credentials from another password manager or a previous export</p>
+        <div class="form-group">
+          <label for="import-file" class="form-label">Select file</label>
+          <input type="file" id="import-file" class="form-input" accept=".json,.csv">
+        </div>
+        <button id="import-credentials" class="btn btn-secondary">📥 Import Credentials</button>
+      </div>
+
+      <div class="settings-card danger-zone">
+        <h2 class="card-title">Danger Zone</h2>
+        <p class="card-description">These actions cannot be undone</p>
+        <button id="clear-local-data" class="btn btn-danger">🗑️ Clear Local Data</button>
+        <p class="danger-description">This will remove all locally stored data including your master key. You will need to log in again.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="../utils/config.js"></script>
+  <script src="../utils/crypto.js"></script>
+  <script src="../utils/storage.js"></script>
+  <script src="../utils/DB_functionality.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+/**
+ * SecureVault - Content Script Styles
+ * Styles for injected autofill elements on web pages
+ */
+
+@keyframes securevaultSlideIn {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+/* Autofill button hover effects */
+.securevault-autofill-btn:hover {
+  background: #1557b0 !important;
+}
+
+.securevault-autofill-btn:active {
+  transform: scale(0.98);
+}
+
+/* Credential picker scrollbar */
+.securevault-credential-picker::-webkit-scrollbar {
+  width: 6px;
+}
+
+.securevault-credential-picker::-webkit-scrollbar-track {
+  background: #1e1e2e;
+}
+
+.securevault-credential-picker::-webkit-scrollbar-thumb {
+  background: #4a4a5c;
+  border-radius: 3px;
+}
+
+.securevault-credential-picker::-webkit-scrollbar-thumb:hover {
+  background: #1a73e8;
+}
+
+/* Focus styles for accessibility */
+.securevault-autofill-btn:focus {
+  outline: 2px solid #4a90e2;
+  outline-offset: 2px;
+}
+
+.securevault-cred-item:focus {
+  outline: 2px solid #4a90e2;
+  outline-offset: 1px;
+}

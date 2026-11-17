@@ -1,0 +1,21 @@
+AI citations: 
+
+Models: Qwen3.6-27B (local)
+        
+
+
+Usage in this project: 
+    We used AI for implementation of the UI pages and inital repository structure based on the UI and implentation mapped out in our proposal and milestone1 documentation.
+    
+    We used Milestone2 and "password_manager_app_queries.sql" to implement front end functionality and create function stubs for our java DB connection functions (which we implemented without AI)
+
+    We used AI for minor documentation of the repository.
+
+Verification of AI:
+    We verified the UI elements using physical and local smoke tests and edge tests on a dev chrome browser. Running through the whole UI without DB connnection
+
+    running code rabbit code checks on all AI code and having human verification on the review to decide if an issue is valid and a fix should be implemented. 
+
+
+
+
