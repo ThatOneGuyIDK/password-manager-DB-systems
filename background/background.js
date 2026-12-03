@@ -214,25 +214,41 @@ async function checkSessionTimeout() {
 
 // ==================== Context Menu ====================
 
-chrome.contextMenus.onRemoved.addListener(() => {
-  chrome.contextMenus.create({
-    id: 'securevaultAddCredential',
-    title: 'Save password to SecureVault',
-    contexts: ['page']
+const CONTEXT_MENU_ID = 'securevaultAddCredential';
+
+function setupContextMenu() {
+  // chrome.contextMenus is only present when the "contextMenus" permission is
+  // granted. Guard so a missing API cannot break service-worker registration.
+  if (!chrome.contextMenus) return;
+
+  chrome.contextMenus.remove(CONTEXT_MENU_ID, () => {
+    // Ignore "no such menu item" when the worker restarts.
+    void chrome.runtime.lastError;
+
+    chrome.contextMenus.create({
+      id: CONTEXT_MENU_ID,
+      title: 'Save password to SecureVault',
+      contexts: ['page']
+    }, () => {
+      // Reading lastError prevents noisy unchecked-error warnings.
+      void chrome.runtime.lastError;
+    });
   });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  setupContextMenu();
 });
 
-chrome.contextMenus.create({
-  id: 'securevaultAddCredential',
-  title: 'Save password to SecureVault',
-  contexts: ['page']
-});
+setupContextMenu();
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === 'securevaultAddCredential') {
-    chrome.sidePanel.open({ windowId: tab.windowId });
-  }
-});
+if (chrome.contextMenus?.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === CONTEXT_MENU_ID) {
+      chrome.sidePanel.open({ windowId: tab.windowId });
+    }
+  });
+}
 
 // ==================== Service Worker Keep-Alive ====================
 
