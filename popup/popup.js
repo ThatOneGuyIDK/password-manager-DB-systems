@@ -13,12 +13,17 @@ document.addEventListener('DOMContentLoaded', () => {
  */
 async function checkAuthAndRender() {
   const isLoggedIn = await SecureStorage.isLoggedIn();
+  const expired = await SecureStorage.isSessionExpired();
+  const masterKey = isLoggedIn ? await SecureStorage.getMasterKey() : null;
 
-  if (isLoggedIn) {
+  if (isLoggedIn && !expired && masterKey) {
     document.getElementById('popup-not-auth').classList.add('hidden');
     document.getElementById('popup-authenticated').classList.remove('hidden');
     loadRecentCredentials();
   } else {
+    if (isLoggedIn) {
+      await SecureStorage.clearSession();
+    }
     document.getElementById('popup-authenticated').classList.add('hidden');
     document.getElementById('popup-not-auth').classList.remove('hidden');
   }
@@ -83,7 +88,6 @@ async function loadRecentCredentials() {
   const container = document.getElementById('popup-recent-list');
 
   try {
-    const session = await SecureStorage.getSession();
     const masterKey = await SecureStorage.getMasterKey();
 
     if (!masterKey) {
@@ -96,8 +100,8 @@ async function loadRecentCredentials() {
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.GET_CREDENTIALS}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId, limit: 5 })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({ limit: 5 })
       }
     );
 
@@ -111,8 +115,12 @@ async function loadRecentCredentials() {
     // Decrypt and render
     const items = await Promise.all(
       data.credentials.map(async (cred) => {
-        const decryptedPassword = await CryptoUtils.decrypt(cred.encrypted_password, masterKey);
-        return { ...cred, decryptedPassword };
+        try {
+          const decryptedPassword = await CryptoUtils.decryptValue(cred.encrypted_password, masterKey);
+          return { ...cred, decryptedPassword };
+        } catch (error) {
+          return { ...cred, decryptedPassword: '' };
+        }
       })
     );
 
@@ -155,8 +163,12 @@ function createRecentItem(cred) {
   item.appendChild(info);
 
   // Click to copy password
-  item.addEventListener('click', () => {
-    navigator.clipboard.writeText(cred.decryptedPassword);
+  item.addEventListener('click', async () => {
+    if (!cred.decryptedPassword) {
+      showToast('Could not decrypt this password', 'error');
+      return;
+    }
+    await navigator.clipboard.writeText(cred.decryptedPassword);
     showToast('Password copied to clipboard', 'success');
   });
 
@@ -191,18 +203,20 @@ async function performSearch(query) {
   const authSection = document.getElementById('popup-authenticated');
 
   try {
-    const session = await SecureStorage.getSession();
     const masterKey = await SecureStorage.getMasterKey();
+    if (!masterKey) {
+      resultsList.innerHTML = '<p class="no-results">Please log in again to unlock your vault.</p>';
+      authSection.classList.add('hidden');
+      resultsSection.classList.remove('hidden');
+      return;
+    }
 
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.GET_CREDENTIALS}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: session.userId,
-          search: query
-        })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({ search: query })
       }
     );
 
@@ -218,8 +232,12 @@ async function performSearch(query) {
     // Decrypt and render
     const items = await Promise.all(
       data.credentials.map(async (cred) => {
-        const decryptedPassword = await CryptoUtils.decrypt(cred.encrypted_password, masterKey);
-        return { ...cred, decryptedPassword };
+        try {
+          const decryptedPassword = await CryptoUtils.decryptValue(cred.encrypted_password, masterKey);
+          return { ...cred, decryptedPassword };
+        } catch (error) {
+          return { ...cred, decryptedPassword: '' };
+        }
       })
     );
 
@@ -242,14 +260,12 @@ async function performSearch(query) {
  */
 async function handleExport() {
   try {
-    const session = await SecureStorage.getSession();
-
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.EXPORT}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({})
       }
     );
 

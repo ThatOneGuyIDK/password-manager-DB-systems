@@ -11,6 +11,8 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSecurityQuestions();
   loadLoginHistory();
   loadPreferences();
+  startSessionExpiryWatcher();
+  watchSessionRemoval();
 });
 
 /**
@@ -18,9 +20,44 @@ document.addEventListener('DOMContentLoaded', () => {
  */
 async function checkAuthStatus() {
   const isLoggedIn = await SecureStorage.isLoggedIn();
-  if (!isLoggedIn) {
+  const expired = await SecureStorage.isSessionExpired();
+
+  if (!isLoggedIn || expired) {
+    if (isLoggedIn) {
+      await SecureStorage.clearSession();
+    }
     window.location.href = '../panels/login.html';
   }
+}
+
+/**
+ * Force a fresh login when the server token expires while settings stay open.
+ */
+function startSessionExpiryWatcher() {
+  if (window.__securevaultExpiryWatcher) return;
+
+  window.__securevaultExpiryWatcher = setInterval(async () => {
+    if (await SecureStorage.isSessionExpired()) {
+      await SecureStorage.clearSession();
+      window.location.href = '../panels/login.html';
+    }
+  }, 30000);
+}
+
+/**
+ * React immediately when another page or the background clears the token.
+ */
+function watchSessionRemoval() {
+  if (window.__securevaultSessionWatcher) return;
+  window.__securevaultSessionWatcher = true;
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    const change = changes[STORAGE_KEYS.SESSION];
+    if (change && !change.newValue) {
+      window.location.href = '../panels/login.html';
+    }
+  });
 }
 
 /**
@@ -93,11 +130,11 @@ async function loadAccountInfo() {
     if (!session) return;
 
     const response = await fetch(
-      `${API_CONFIG.BASE_URL}/account/info`,
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.ACCOUNT_INFO}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({})
       }
     );
 
@@ -120,16 +157,13 @@ async function loadAccountInfo() {
 async function handleAccountUpdate(e) {
   e.preventDefault();
 
-  const session = await SecureStorage.getSession();
-
   try {
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.UPDATE_ACCOUNT}`,
       {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await SecureStorage.authHeaders(),
         body: JSON.stringify({
-          user_id: session.userId,
           email: document.getElementById('account-email').value,
           first_name: document.getElementById('account-first-name').value,
           last_name: document.getElementById('account-last-name').value
@@ -170,31 +204,114 @@ async function handleChangePassword(e) {
   }
 
   const session = await SecureStorage.getSession();
+  if (!session) {
+    window.location.href = '../panels/login.html';
+    return;
+  }
+
+  // Two-phase password change:
+  //   1. server verifies the current password and returns old/new hashes
+  //      without committing the new hash;
+  //   2. client re-encrypts the local vault key with the new hash;
+  //   3. client confirms, and only then does the server update the DB.
+  let previousVault = null;
+  let passwordCommitted = false;
 
   try {
-    const response = await fetch(
-      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.UPDATE_ACCOUNT}`,
+    const prepareResponse = await fetch(
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.PREPARE_PASSWORD_CHANGE}`,
       {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST',
+        headers: await SecureStorage.authHeaders(),
         body: JSON.stringify({
-          user_id: session.userId,
           current_password: currentPassword,
           new_password: newPassword
         })
       }
     );
 
-    const data = await response.json();
+    const prepared = await prepareResponse.json();
 
-    if (data.success) {
-      showToast('Password updated successfully', 'success');
-      document.getElementById('change-password-form').reset();
-    } else {
-      showToast(data.error || 'Failed to update password', 'error');
+    if (!prepared.success) {
+      showToast(prepared.error || 'Failed to verify current password', 'error');
+      return;
     }
+
+    const oldHash = prepared.old_password_hash || prepared.password_hash || null;
+    const newHash = prepared.new_password_hash || null;
+    const changeToken = prepared.change_token || prepared.reset_token || null;
+
+    if (!oldHash || !newHash || !changeToken) {
+      showToast('The server did not return the data required to re-encrypt the local vault.', 'error');
+      return;
+    }
+
+    const localVault = await SecureStorage.getLocalVault();
+
+    if (localVault) {
+      if (String(localVault.userId) !== String(session.userId)) {
+        showToast('This device belongs to a different vault. Password change cancelled.', 'error');
+        return;
+      }
+
+      let masterKey;
+      try {
+        masterKey = await CryptoUtils.decrypt(localVault.wrappedKey, oldHash);
+      } catch (error) {
+        showToast('Could not unlock the local vault key. Password change cancelled.', 'error');
+        return;
+      }
+
+      previousVault = localVault;
+      await SecureStorage.saveWrappedVaultKey(session.userId, masterKey, newHash);
+    }
+
+    const confirmResponse = await fetch(
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.CONFIRM_PASSWORD_CHANGE}`,
+      {
+        method: 'POST',
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({ change_token: changeToken })
+      }
+    );
+
+    const confirmed = await confirmResponse.json();
+
+    if (!confirmed.success) {
+      throw new Error(confirmed.error || 'Failed to confirm password change');
+    }
+
+    // The DB hash is now committed. Do not roll back the local envelope if a
+    // later non-critical step (such as refreshing the token) fails.
+    passwordCommitted = true;
+
+    if (confirmed.token) {
+      await SecureStorage.setSession({
+        ...session,
+        token: confirmed.token,
+        expiresAt: confirmed.expires_at
+          ? new Date(confirmed.expires_at).getTime()
+          : session.expiresAt
+      });
+    }
+
+    showToast(
+      localVault
+        ? 'Password updated and local vault key re-encrypted.'
+        : 'Password updated. Enter your saved master key at next login.',
+      'success'
+    );
+    document.getElementById('change-password-form').reset();
   } catch (error) {
-    showToast('Failed to update password', 'error');
+    console.error('Password change failed:', error);
+
+    // If the DB hash was not committed, put the old local envelope back so it
+    // still matches the password the server will accept.
+    if (previousVault && !passwordCommitted) {
+      await SecureStorage.setLocalVault(previousVault);
+    }
+
+    showToast(error.message || 'Failed to update password', 'error');
   }
 }
 
@@ -229,14 +346,12 @@ function handleNewPasswordStrength(e) {
  */
 async function loadSecurityQuestions() {
   try {
-    const session = await SecureStorage.getSession();
-
     const response = await fetch(
-      `${API_CONFIG.BASE_URL}/account/security-questions`,
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.SECURITY_QUESTIONS}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({})
       }
     );
 
@@ -249,11 +364,19 @@ async function loadSecurityQuestions() {
       data.questions.forEach((q, index) => {
         const item = document.createElement('div');
         item.className = 'security-question-item';
-        item.innerHTML = `
-          <div class="security-question-text">${q.question}</div>
-          <input type="text" class="form-input security-answer-input" 
-                 data-sq-id="${q.sq_id}" placeholder="Your answer">
-        `;
+
+        const text = document.createElement('div');
+        text.className = 'security-question-text';
+        text.textContent = q.question;
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'form-input security-answer-input';
+        input.dataset.sqId = q.sq_id;
+        input.placeholder = 'Your answer';
+
+        item.appendChild(text);
+        item.appendChild(input);
         container.appendChild(item);
       });
     }
@@ -268,27 +391,32 @@ async function loadSecurityQuestions() {
 async function handleSecurityUpdate(e) {
   e.preventDefault();
 
-  const session = await SecureStorage.getSession();
   const inputs = document.querySelectorAll('.security-answer-input');
   const answers = [];
 
-  inputs.forEach(input => {
+  for (const input of inputs) {
+    if (!input.value.trim()) {
+      showToast('Please answer all security questions', 'error');
+      return;
+    }
     answers.push({
-      sq_id: parseInt(input.dataset.sqId),
-      answer: input.value
+      sq_id: parseInt(input.dataset.sqId, 10),
+      answer: input.value.trim()
     });
-  });
+  }
+
+  if (answers.length === 0) {
+    showToast('No security questions to update', 'error');
+    return;
+  }
 
   try {
     const response = await fetch(
-      `${API_CONFIG.BASE_URL}/account/security-questions`,
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.SECURITY_QUESTIONS}`,
       {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: session.userId,
-          answers: answers
-        })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({ answers: answers })
       }
     );
 
@@ -309,14 +437,12 @@ async function handleSecurityUpdate(e) {
  */
 async function loadLoginHistory() {
   try {
-    const session = await SecureStorage.getSession();
-
     const response = await fetch(
-      `${API_CONFIG.BASE_URL}/account/login-history`,
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.LOGIN_HISTORY}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({})
       }
     );
 
@@ -348,6 +474,60 @@ async function loadLoginHistory() {
 let masterKeyVisible = false;
 
 /**
+ * Return the unlocked master key. If the browser session no longer holds it,
+ * ask for the master password and re-verify it with the server before using
+ * the returned hash to decrypt the local vault envelope.
+ */
+async function ensureUnlockedMasterKey() {
+  let masterKey = await SecureStorage.getMasterKey();
+
+  const session = await SecureStorage.getSession();
+  const expired = await SecureStorage.isSessionExpired();
+
+  if (masterKey && session && !expired) return masterKey;
+
+  if (!session || expired) {
+    if (session) {
+      await SecureStorage.clearSession();
+    }
+    window.location.href = '../panels/login.html';
+    return null;
+  }
+
+  const password = prompt('Enter your master password to unlock the vault key:');
+  if (!password) return null;
+
+  try {
+    const response = await fetch(
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.VERIFY_PASSWORD}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: session.username, password })
+      }
+    );
+
+    const data = await response.json();
+    const passwordHash = data.password_hash || data.passwordHash || null;
+
+    if (!data.success || !passwordHash) {
+      showToast('Master password verification failed', 'error');
+      return null;
+    }
+
+    masterKey = await SecureStorage.unlockLocalVault(session.userId, passwordHash);
+    if (!masterKey) {
+      showToast('No local vault key exists on this device. Restore it from your backup.', 'error');
+    }
+    return masterKey;
+  } catch (error) {
+    console.error('Master key unlock failed:', error);
+    showToast('Could not unlock the local vault key', 'error');
+    return null;
+  }
+}
+
+/**
  * Toggle master key visibility
  */
 async function toggleMasterKeyVisibility() {
@@ -355,8 +535,10 @@ async function toggleMasterKeyVisibility() {
   const btn = document.getElementById('show-master-key');
 
   if (!masterKeyVisible) {
-    const masterKey = await SecureStorage.getMasterKey();
-    keyDisplay.textContent = masterKey || 'No key stored';
+    const masterKey = await ensureUnlockedMasterKey();
+    if (!masterKey) return;
+
+    keyDisplay.textContent = masterKey;
     btn.textContent = 'Hide Key';
     masterKeyVisible = true;
   } else {
@@ -370,7 +552,7 @@ async function toggleMasterKeyVisibility() {
  * Copy master key to clipboard
  */
 async function copyMasterKey() {
-  const masterKey = await SecureStorage.getMasterKey();
+  const masterKey = await ensureUnlockedMasterKey();
   if (masterKey) {
     await navigator.clipboard.writeText(masterKey);
     showToast('Master key copied to clipboard', 'success');
@@ -381,7 +563,7 @@ async function copyMasterKey() {
  * Export master key to file
  */
 async function exportMasterKey() {
-  const masterKey = await SecureStorage.getMasterKey();
+  const masterKey = await ensureUnlockedMasterKey();
   if (masterKey) {
     const blob = new Blob([masterKey], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
@@ -442,14 +624,12 @@ async function savePreferences() {
  */
 async function exportCredentials() {
   try {
-    const session = await SecureStorage.getSession();
-
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.EXPORT}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({})
       }
     );
 
@@ -488,17 +668,12 @@ async function importCredentials() {
     const text = await file.text();
     const data = JSON.parse(text);
 
-    const session = await SecureStorage.getSession();
-
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.ADD_CREDENTIAL}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: session.userId,
-          importData: data
-        })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({ importData: data })
       }
     );
 
@@ -519,16 +694,20 @@ async function importCredentials() {
  * Clear all local data
  */
 async function clearLocalData() {
-  if (!confirm('Are you sure you want to clear all local data? You will need to log in again.')) {
+  if (!confirm(
+    'Remove this device\'s SecureVault vault?\n\n' +
+    'This deletes the encrypted master key from this device and signs you out. ' +
+    'Your cloud data is not deleted, but you will need your saved master key to access it again.'
+  )) {
     return;
   }
 
-  if (!confirm('This will remove your master key and session data. Continue?')) {
+  if (!confirm('This cannot be undone. Continue?')) {
     return;
   }
 
   await SecureStorage.clearAll();
-  showToast('Local data cleared. Redirecting to login...', 'info');
+  showToast('Local vault removed. Redirecting to login...', 'info');
 
   setTimeout(() => {
     window.location.href = '../panels/login.html';

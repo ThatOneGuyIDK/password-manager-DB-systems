@@ -3,6 +3,10 @@
  * Handles side panel routing, session management, message passing, and alarms
  */
 
+// Shared modules. The encrypted local vault and the session-only unlocked key
+// live in these helpers.
+importScripts('/utils/config.js', '/utils/crypto.js', '/utils/storage.js');
+
 // ==================== Side Panel Routing ====================
 
 chrome.sidePanel.setOptions({ enabled: true });
@@ -64,27 +68,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
  */
 async function handleCheckAuth(sendResponse) {
   try {
-    const result = await chrome.storage.local.get([STORAGE_KEYS.SESSION, STORAGE_KEYS.MASTER_KEY]);
-    const session = result[STORAGE_KEYS.SESSION];
-    const masterKey = result[STORAGE_KEYS.MASTER_KEY];
+    const session = await SecureStorage.getSession();
+    const expired = await SecureStorage.isSessionExpired();
 
-    if (session && session.isLoggedIn && masterKey) {
-      // Check if session has expired
-      const elapsed = (Date.now() - session.loginTime) / (1000 * 60);
-      const expired = elapsed > API_CONFIG.SESSION_TIMEOUT_MINUTES;
-
+    if (session && session.isLoggedIn && !expired) {
+      const masterKey = await SecureStorage.getMasterKey();
       sendResponse({
-        authenticated: !expired,
-        session: expired ? null : session,
-        shouldRedirect: expired ? 'login' : 'credentials'
+        authenticated: Boolean(masterKey),
+        session,
+        shouldRedirect: masterKey ? 'credentials' : 'login'
       });
-    } else {
-      sendResponse({
-        authenticated: false,
-        session: null,
-        shouldRedirect: 'login'
-      });
+      return;
     }
+
+    if (session) {
+      // Expired/missing token: clear only the server session + unlocked key.
+      await SecureStorage.clearSession();
+    }
+
+    sendResponse({
+      authenticated: false,
+      session: null,
+      shouldRedirect: 'login'
+    });
   } catch (error) {
     console.error('Auth check failed:', error);
     sendResponse({
@@ -100,7 +106,9 @@ async function handleCheckAuth(sendResponse) {
  * Handle logout request
  */
 async function handleLogout(sender) {
-  await chrome.storage.local.remove([STORAGE_KEYS.SESSION, STORAGE_KEYS.MASTER_KEY]);
+  // Logout clears the token and the unlocked session key, never the encrypted
+  // local vault record.
+  await SecureStorage.clearSession();
 
   // Clear any alarms
   chrome.alarms.clearAll();
@@ -118,24 +126,42 @@ async function handleLogout(sender) {
  */
 async function handleAutofillRequest(message, sender, sendResponse) {
   try {
-    const session = await chrome.storage.local.get(STORAGE_KEYS.SESSION);
-    if (!session[STORAGE_KEYS.SESSION]?.isLoggedIn) {
+    const session = await SecureStorage.getSession();
+    if (!session?.isLoggedIn || await SecureStorage.isSessionExpired()) {
       sendResponse({ success: false, error: 'Not authenticated' });
       return;
     }
 
-    // Fetch matching credentials for the URL
+    const masterKey = await SecureStorage.getMasterKey();
+    if (!masterKey) {
+      sendResponse({ success: false, error: 'Vault is locked' });
+      return;
+    }
+
+    // Fetch matching credentials for the URL. The server resolves the user
+    // from the bearer token.
     const response = await fetch(`${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.GET_CREDENTIALS}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        user_id: session[STORAGE_KEYS.SESSION].userId,
-        filter_url: message.url
-      })
+      headers: await SecureStorage.authHeaders(),
+      body: JSON.stringify({ filter_url: message.url })
     });
 
     const result = await response.json();
-    sendResponse({ success: true, credentials: result.credentials || [] });
+
+    // Decrypt only in the extension context before handing values to the
+    // content script.
+    const credentials = await Promise.all(
+      (result.credentials || []).map(async (cred) => {
+        try {
+          const password = await CryptoUtils.decryptValue(cred.encrypted_password, masterKey);
+          return { ...cred, password };
+        } catch (error) {
+          return { ...cred, password: '' };
+        }
+      })
+    );
+
+    sendResponse({ success: true, credentials });
   } catch (error) {
     console.error('Autofill request failed:', error);
     sendResponse({ success: false, error: error.message });
@@ -168,22 +194,21 @@ chrome.alarms.onAlarm.addListener((alarm) => {
  * Check if session has timed out and redirect to login
  */
 async function checkSessionTimeout() {
-  const result = await chrome.storage.local.get(STORAGE_KEYS.SESSION);
-  const session = result[STORAGE_KEYS.SESSION];
+  const session = await SecureStorage.getSession();
 
-  if (session && session.isLoggedIn) {
-    const elapsed = (Date.now() - session.loginTime) / (1000 * 60);
-    if (elapsed > API_CONFIG.SESSION_TIMEOUT_MINUTES) {
-      await chrome.storage.local.remove([STORAGE_KEYS.SESSION, STORAGE_KEYS.MASTER_KEY]);
-      // Force redirect by updating any open side panels
-      chrome.tabs.query({}), (tabs) => {
-        tabs.forEach(tab => {
-          if (tab.url && tab.url.includes('credentials.html')) {
-            chrome.tabs.update(tab.id, { url: chrome.runtime.getURL('panels/login.html') });
-          }
-        });
+  if (session && session.isLoggedIn && await SecureStorage.isSessionExpired()) {
+    // Lock the vault: drop the token and the session-only unlocked key. The
+    // encrypted local vault record stays on disk for the next login.
+    await SecureStorage.clearSession();
+
+    // Force any open extension page back to login.
+    chrome.tabs.query({}, (tabs) => {
+      tabs.forEach(tab => {
+        if (tab.url && tab.url.includes('credentials.html')) {
+          chrome.tabs.update(tab.id, { url: chrome.runtime.getURL('panels/login.html') });
+        }
       });
-    }
+    });
   }
 }
 

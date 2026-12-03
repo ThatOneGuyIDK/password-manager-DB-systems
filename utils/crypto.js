@@ -92,6 +92,35 @@ const CryptoUtils = {
   },
 
   /**
+   * Normalize an encrypted field returned by the API. MySQL returns these
+   * values as JSON strings, while a local object may already be parsed.
+   */
+  parseEncryptedValue(value) {
+    if (!value) return null;
+    if (typeof value === 'object' && value.ciphertext) return value;
+    if (typeof value === 'string') {
+      try {
+        const parsed = JSON.parse(value);
+        return parsed && parsed.ciphertext ? parsed : null;
+      } catch (error) {
+        return null;
+      }
+    }
+    return null;
+  },
+
+  /**
+   * Decrypt an encrypted field received from the API (object or JSON string).
+   */
+  async decryptValue(value, masterKey) {
+    const envelope = this.parseEncryptedValue(value);
+    if (!envelope) {
+      throw new Error('Invalid encrypted value');
+    }
+    return this.decrypt(envelope, masterKey);
+  },
+
+  /**
    * Hash a password for storage (using SHA-256 with salt)
    * For master passwords, the hash is stored in the DB for authentication
    */

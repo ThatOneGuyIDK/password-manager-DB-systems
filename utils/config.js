@@ -4,21 +4,30 @@
  */
 
 const API_CONFIG = {
-  // Base URL for the Java (Spring Boot) backend
+  // Base URL for the Java backend (local now, GCP-hosted later)
   BASE_URL: 'http://localhost:8080/api', // Change to your deployed Java backend URL
 
   // API endpoints (Java REST)
   ENDPOINTS: {
     LOGIN: '/auth/login',
     REGISTER: '/auth/register',
-    RESET_PASSWORD: '/auth/reset-password',
+    VERIFY_PASSWORD: '/auth/verify-password',
+    FETCH_SECURITY_QUESTIONS: '/auth/fetch-security-questions',
+    VERIFY_SECURITY_ANSWERS: '/auth/verify-security-answers',
+    PREPARE_PASSWORD_RESET: '/auth/prepare-password-reset',
+    CONFIRM_PASSWORD_RESET: '/auth/confirm-password-reset',
+    PREPARE_PASSWORD_CHANGE: '/auth/prepare-password-change',
+    CONFIRM_PASSWORD_CHANGE: '/auth/confirm-password-change',
     GET_CREDENTIALS: '/credentials',
     ADD_CREDENTIAL: '/credentials',
     UPDATE_CREDENTIAL: '/credentials',
     DELETE_CREDENTIAL: '/credentials',
     PASSWORD_HISTORY: '/credentials/history',
     CREDENTIAL_QUESTIONS: '/credentials/questions',
+    ACCOUNT_INFO: '/account/info',
     UPDATE_ACCOUNT: '/account',
+    SECURITY_QUESTIONS: '/account/security-questions',
+    LOGIN_HISTORY: '/account/login-history',
     EXPORT: '/credentials/export',
     GET_CATEGORIES: '/categories',
     GET_SITES: '/sites'
@@ -54,6 +63,7 @@ const API_CONFIG = {
 const STORAGE_KEYS = {
   SESSION: 'securevault_session',
   MASTER_KEY: 'securevault_master_key',
+  LOCAL_VAULT: 'securevault_local_vault',
   USER_PREFS: 'securevault_user_prefs',
   RECENT_CREDENTIALS: 'securevault_recent',
   FAVORITES: 'securevault_favorites'

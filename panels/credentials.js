@@ -21,7 +21,8 @@ document.addEventListener('DOMContentLoaded', () => {
   checkAuthStatus();
   setupEventListeners();
   loadTheme();
-  loadMasterKey();
+  startSessionExpiryWatcher();
+  watchSessionRemoval();
 });
 
 /**
@@ -41,11 +42,46 @@ async function checkAuthStatus() {
 }
 
 /**
+ * Force a fresh login when the server token expires, even if the side panel
+ * stays open. Also drops the in-memory unlocked key.
+ */
+function startSessionExpiryWatcher() {
+  if (window.__securevaultExpiryWatcher) return;
+
+  window.__securevaultExpiryWatcher = setInterval(async () => {
+    if (await SecureStorage.isSessionExpired()) {
+      masterKey = null;
+      await SecureStorage.clearSession();
+      window.location.href = 'login.html';
+    }
+  }, 30000);
+}
+
+/**
+ * React immediately when another page or the background clears the token.
+ */
+function watchSessionRemoval() {
+  if (window.__securevaultSessionWatcher) return;
+  window.__securevaultSessionWatcher = true;
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    const change = changes[STORAGE_KEYS.SESSION];
+    if (change && !change.newValue) {
+      masterKey = null;
+      window.location.href = 'login.html';
+    }
+  });
+}
+
+/**
  * Initialize the credentials panel
  */
 async function initializePanel() {
   masterKey = await SecureStorage.getMasterKey();
   if (!masterKey) {
+    // Keep the encrypted local vault, but require a fresh login to unlock it.
+    await SecureStorage.clearSession();
     window.location.href = 'login.html';
     return;
   }
@@ -170,14 +206,12 @@ function switchTab(tab) {
 
 async function loadCredentials() {
   try {
-    const session = await SecureStorage.getSession();
-
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.GET_CREDENTIALS}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: session.userId })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({})
       }
     );
 
@@ -186,12 +220,22 @@ async function loadCredentials() {
     if (data.success && data.credentials) {
       allCredentials = await Promise.all(
         data.credentials.map(async (cred) => {
+          let decryptedPassword = '••••••••';
+          let decryptedNotes = '';
+
           try {
-            const decryptedPassword = await CryptoUtils.decrypt(cred.encrypted_password, masterKey);
-            return { ...cred, decryptedPassword };
+            decryptedPassword = await CryptoUtils.decryptValue(cred.encrypted_password, masterKey);
           } catch {
-            return { ...cred, decryptedPassword: '••••••••' };
+            // Keep the masked value instead of blocking the whole list.
           }
+
+          try {
+            decryptedNotes = await decryptNotes(cred.notes, masterKey);
+          } catch {
+            decryptedNotes = '';
+          }
+
+          return { ...cred, decryptedPassword, decryptedNotes };
         })
       );
 
@@ -206,13 +250,29 @@ async function loadCredentials() {
   }
 }
 
+/**
+ * Decrypt a notes field. Supports the encrypted JSON envelope and falls back
+ * to raw text for legacy rows that were stored before notes were encrypted.
+ */
+async function decryptNotes(value, key) {
+  if (!value) return '';
+
+  const envelope = CryptoUtils.parseEncryptedValue(value);
+  if (envelope) {
+    return CryptoUtils.decrypt(envelope, key);
+  }
+
+  // Not an encrypted envelope: legacy plaintext note.
+  return typeof value === 'string' ? value : '';
+}
+
 async function loadCategories() {
   try {
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.GET_CATEGORIES}`,
       {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' }
+        headers: await SecureStorage.authHeaders()
       }
     );
 
@@ -249,7 +309,7 @@ async function loadSites() {
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.GET_SITES}`,
       {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' }
+        headers: await SecureStorage.authHeaders()
       }
     );
 
@@ -444,7 +504,7 @@ async function showCredentialDetail(cred) {
   document.getElementById('modal-email').textContent = cred.email || 'N/A';
   document.getElementById('modal-url').textContent = cred.url || 'N/A';
   document.getElementById('modal-category').textContent = cred.category_name || 'None';
-  document.getElementById('modal-notes').textContent = cred.notes || 'No notes';
+  document.getElementById('modal-notes').textContent = cred.decryptedNotes || 'No notes';
   document.getElementById('modal-updated').textContent = new Date(cred.updated_at || cred.created_at).toLocaleString();
 
   // Credential security question (separate from the master question)
@@ -473,11 +533,8 @@ async function loadCredentialSecurityQuestions(cred) {
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.CREDENTIAL_QUESTIONS}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: cred.user_id,
-          credential_id: cred.credential_id
-        })
+        headers: await SecureStorage.authHeaders(),
+        body: JSON.stringify({ credential_id: cred.credential_id })
       }
     );
 
@@ -521,7 +578,7 @@ async function checkSecurityAnswer() {
   let matched = false;
   for (const question of currentCredentialQuestions) {
     try {
-      const stored = await CryptoUtils.decrypt(question.answer_encrypted, masterKey);
+      const stored = await CryptoUtils.decryptValue(question.answer_encrypted, masterKey);
       if (String(stored).trim().toLowerCase() === answer.toLowerCase()) {
         matched = true;
         break;
@@ -562,8 +619,6 @@ function togglePasswordVisibility() {
 async function handleAddCredential(e) {
   e.preventDefault();
 
-  const session = await SecureStorage.getSession();
-
   const siteSelect = document.getElementById('site-select');
   const isNewSite = siteSelect.value === '__new__';
   const siteName = isNewSite
@@ -597,6 +652,9 @@ async function handleAddCredential(e) {
 
   try {
     const encryptedPassword = await CryptoUtils.encrypt(password, masterKey);
+    const encryptedNotes = notes
+      ? JSON.stringify(await CryptoUtils.encrypt(notes, masterKey))
+      : '';
     const encryptedAnswer = (securityQuestion && securityAnswer)
       ? JSON.stringify(await CryptoUtils.encrypt(securityAnswer, masterKey))
       : null;
@@ -605,16 +663,15 @@ async function handleAddCredential(e) {
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.ADD_CREDENTIAL}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await SecureStorage.authHeaders(),
         body: JSON.stringify({
-          user_id: session.userId,
           site_name: siteName,
           site_url: siteUrl,
           username: username,
           email: email,
           encrypted_password: JSON.stringify(encryptedPassword),
           category: category,
-          notes: notes,
+          notes: encryptedNotes,
           security_question: securityQuestion || null,
           encrypted_answer: encryptedAnswer
         })
@@ -689,16 +746,22 @@ function handleEditCredential() {
   const newPass = prompt('Edit password (leave blank to keep current):', '');
   if (newPass === null) return;
 
+  const passwordToSave = newPass || currentCredential.decryptedPassword;
+  if (!passwordToSave || passwordToSave === '••••••••') {
+    showToast('The current password could not be decrypted. Enter a new password instead.', 'error');
+    return;
+  }
+
   const newCategory = prompt('Edit category:', currentCredential.category_name || '');
   if (newCategory === null) return;
 
-  const newNotes = prompt('Edit notes:', currentCredential.notes || '');
+  const newNotes = prompt('Edit notes:', currentCredential.decryptedNotes || '');
   if (newNotes === null) return;
 
   saveEditedCredential({
     site_name: newSite,
     username: newUser,
-    password: newPass || currentCredential.decryptedPassword,
+    password: passwordToSave,
     category: newCategory,
     notes: newNotes
   });
@@ -706,16 +769,21 @@ function handleEditCredential() {
 
 async function saveEditedCredential(data) {
   try {
-    const encryptedPassword = await CryptoUtils.encrypt(data.password, masterKey);
+    const { password, notes, ...searchableFields } = data;
+    const encryptedPassword = await CryptoUtils.encrypt(password, masterKey);
+    const encryptedNotes = notes
+      ? JSON.stringify(await CryptoUtils.encrypt(notes, masterKey))
+      : '';
 
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.UPDATE_CREDENTIAL}`,
       {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await SecureStorage.authHeaders(),
         body: JSON.stringify({
           credential_id: currentCredential.credential_id,
-          ...data,
+          ...searchableFields,
+          notes: encryptedNotes,
           encrypted_password: JSON.stringify(encryptedPassword)
         })
       }
@@ -752,7 +820,7 @@ async function deleteCredential() {
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.DELETE_CREDENTIAL}/${currentCredential.credential_id}`,
       {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' }
+        headers: await SecureStorage.authHeaders()
       }
     );
 
@@ -775,6 +843,11 @@ async function deleteCredential() {
 
 async function handleAutoFill() {
   if (!currentCredential) return;
+
+  if (!masterKey || await SecureStorage.isSessionExpired()) {
+    await handleLogout();
+    return;
+  }
 
   try {
     // Send message to content script to auto-fill
@@ -803,6 +876,11 @@ async function copyToClipboard(elementId) {
   const el = document.getElementById(elementId);
   if (!el) return;
 
+  if (!masterKey || await SecureStorage.isSessionExpired()) {
+    await handleLogout();
+    return;
+  }
+
   let text = el.dataset.password || el.textContent;
 
   try {
@@ -819,6 +897,7 @@ async function handleRefresh() {
 }
 
 async function handleLogout() {
+  masterKey = null;
   await SecureStorage.clearSession();
   chrome.runtime.sendMessage({ type: 'LOGOUT' });
   window.location.href = 'login.html';

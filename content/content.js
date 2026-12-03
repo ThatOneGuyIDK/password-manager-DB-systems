@@ -159,7 +159,7 @@
     detectedCredentials.forEach((cred, index) => {
       const item = document.createElement('div');
       item.className = 'securevault-cred-item';
-      item.textContent = `${cred.siteName} — ${cred.username}`;
+      item.textContent = `${cred.site_name || cred.siteName || 'Saved login'} — ${cred.username || cred.email || ''}`;
       item.style.cssText = `
         padding: 10px 12px;
         margin: 4px 0;

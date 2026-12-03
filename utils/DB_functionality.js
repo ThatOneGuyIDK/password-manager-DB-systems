@@ -16,7 +16,11 @@
  *                               POST /auth/register                 DBFunctionality.register()
  *   panels/forgot-password.js   POST /auth/fetch-security-questions DBFunctionality.fetchSecurityQuestions()
  *                               POST /auth/verify-security-answers  DBFunctionality.verifySecurityAnswers()
- *                               POST /auth/reset-password           DBFunctionality.resetPassword()
+ *                               POST /auth/prepare-password-reset   DBFunctionality.preparePasswordReset()
+ *                               POST /auth/confirm-password-reset   DBFunctionality.confirmPasswordReset()
+ *   options/options.js          POST /auth/verify-password          DBFunctionality.verifyMasterPassword()
+ *                               POST /auth/prepare-password-change  DBFunctionality.preparePasswordChange()
+ *                               POST /auth/confirm-password-change  DBFunctionality.confirmPasswordChange()
  *   panels/credentials.js       POST /credentials                   DBFunctionality.getCredentials()
  *                               POST /credentials (add)             DBFunctionality.addCredential()
  *                               PUT  /credentials                   DBFunctionality.updateCredential()
@@ -29,7 +33,6 @@
  *                               POST /credentials/export            DBFunctionality.exportCredentials()
  *   options/options.js          POST /account/info                  DBFunctionality.getAccountInfo()
  *                               PUT  /account                       DBFunctionality.updateAccount()
- *                               PUT  /account (password change)     DBFunctionality.updateMasterPassword()
  *                               POST /account/security-questions    DBFunctionality.getMasterSecurityQuestions()
  *                               PUT  /account/security-questions    DBFunctionality.updateMasterSecurityAnswers()
  *                               POST /account/login-history         DBFunctionality.getLoginHistory()
@@ -39,14 +42,13 @@
  *
  * ── How to implement ──────────────────────────────────────────────────────
  * Each function should either:
- *   (a) call the matching backend endpoint in `api/` (PHP + PDO — see
- *       connect-db.php) and return its JSON, or
- *   (b) talk to the Java/Spring backend at API_CONFIG.BASE_URL.
+ *   (a) call the matching backend endpoint backed by `api/DBConnection.java`
+ *       and return its JSON, or
+ *   (b) talk to the Java backend at API_CONFIG.BASE_URL.
  *
  * Keep the returned JSON shape exactly as documented — the UI reads
- * `data.success` on every response. `preview/mock.js` already answers the
- * same endpoints with these shapes, so the UI preview keeps working until
- * the call sites are switched to this module.
+ * `data.success` on every response. The Java backend must answer the same
+ * endpoints with these shapes.
  *
  * ── Rules from the queries file (apply to every function) ─────────────────
  *  • Bind every parameter (prepared statements) — never string-concatenate SQL.
@@ -54,8 +56,10 @@
  *    (The functions accept it as input only because the current UI sends it;
  *    the backend must validate it against the session.)
  *  • Passwords and security answers are hashed (bcrypt) before storing or
- *    comparing. Passwords saved as credentials are encrypted client-side
- *    (CryptoUtils) — the DB stores the ciphertext object only.
+ *    comparing. Credential passwords, credential notes, and credential-level
+ *    security answers are encrypted client-side (CryptoUtils) — the DB stores
+ *    the ciphertext object only. Site names, usernames, and categories stay
+ *    searchable.
  *  • App writes must COMMIT (the test blocks in the queries file ROLLBACK).
  *  • Error 1644 = "a security question cannot belong to both subtypes".
  */
@@ -87,7 +91,7 @@ function dbNotImplemented(name) {
  * @property {string} url            site.url
  * @property {string} username       username.username
  * @property {string} email          username.email
- * @property {{ciphertext:number[], salt:number[], iv:number[]}} encrypted_password
+ * @property {string|{ciphertext:number[], salt:number[], iv:number[]}} encrypted_password
  * @property {string} category_name  category.category_name
  * @property {boolean} is_favorite   UI-only flag (chrome.storage, not a DB column)
  * @property {string} notes          credential.notes
@@ -117,7 +121,7 @@ const DBFunctionality = {
    * @param {Object} input
    * @param {string} input.username  login.html #username
    * @param {string} input.password  login.html #password — compare with master_password_hash
-   * @returns {Promise<{success: boolean, user_id?: number, username?: string, error?: string}>}
+   * @returns {Promise<{success: boolean, user_id?: number, username?: string, token?: string, expires_at?: string, password_hash?: string, error?: string}>}
    */
   async login({ username, password }) {
     throw dbNotImplemented('login');
@@ -137,9 +141,9 @@ const DBFunctionality = {
    * @param {string} input.password          reg-password   (hash before storing)
    * @param {string} input.securityQuestion  reg-security-question (question TEXT, not sq_id)
    * @param {string} input.securityAnswer    reg-security-answer  (hash before storing)
-   * @param {string} [input.firstName]       optional — register modal has no name fields yet
-   * @param {string} [input.lastName]
-   * @returns {Promise<DbResult & {user_id?: number}>}
+   * @param {string} input.firstName         required by the DB (NOT NULL)
+   * @param {string} input.lastName          required by the DB (NOT NULL)
+   * @returns {Promise<DbResult & {user_id?: number, password_hash?: string}>}
    */
   async register({ username, email, password, securityQuestion, securityAnswer, firstName, lastName }) {
     throw dbNotImplemented('register');
@@ -174,28 +178,99 @@ const DBFunctionality = {
    * @param {string} input.username
    * @param {string} input.email
    * @param {Array<{sq_id:number, answer:string}>} input.answers
-   * @returns {Promise<DbResult>}
+   * @returns {Promise<DbResult & {reset_token?: string, user_id?: number, old_password_hash?: string}>}
    */
   async verifySecurityAnswers({ username, email, answers }) {
     throw dbNotImplemented('verifySecurityAnswers');
   },
 
   /**
-   * Step 3 of the reset flow: set a new master password after the answers passed.
+   * Re-verify the current master password so the options page can unlock the
+   * encrypted local vault key without creating a new login session.
    *
-   * SQL      : query #9 — UPDATE user SET master_password_hash = ? WHERE user_id = ?
-   * UI       : panels/forgot-password.js · resetPassword()
-   *            (replaces POST /auth/reset-password)
-   * Tables   : user
+   * Backend header only:
+   *   POST /auth/verify-password {username, password}
+   *   -> {success, password_hash}
    *
    * @param {Object} input
    * @param {string} input.username
-   * @param {string} input.email
-   * @param {string} input.newPassword  fp-new-password (hash before storing)
+   * @param {string} input.password
+   * @returns {Promise<DbResult & {password_hash?: string}>}
+   */
+  async verifyMasterPassword({ username, password }) {
+    throw dbNotImplemented('verifyMasterPassword');
+  },
+
+  /**
+   * Phase 1 of a security-question password reset. The server verifies the
+   * reset token, generates a bcrypt hash for the new password but does NOT
+   * commit it to `user.master_password_hash` yet. It returns the old hash
+   * (needed to decrypt the local vault key) and the new hash (needed to
+   * re-encrypt it).
+   *
+   * Backend header only:
+   *   POST /auth/prepare-password-reset {reset_token, new_password}
+   *   -> {success, old_password_hash, new_password_hash, reset_token}
+   *
+   * @param {Object} input
+   * @param {string} input.resetToken
+   * @param {string} input.newPassword
+   * @returns {Promise<DbResult & {old_password_hash?: string, new_password_hash?: string}>}
+   */
+  async preparePasswordReset({ resetToken, newPassword }) {
+    throw dbNotImplemented('preparePasswordReset');
+  },
+
+  /**
+   * Phase 2 of a security-question password reset. Commits the new password
+   * hash only after the client has successfully re-encrypted its local vault
+   * key. If this fails, the client restores the old local envelope.
+   *
+   * Backend header only:
+   *   POST /auth/confirm-password-reset {reset_token}
+   *   -> {success}
+   *
+   * @param {Object} input
+   * @param {string} input.resetToken
    * @returns {Promise<DbResult>}
    */
-  async resetPassword({ username, email, newPassword }) {
-    throw dbNotImplemented('resetPassword');
+  async confirmPasswordReset({ resetToken }) {
+    throw dbNotImplemented('confirmPasswordReset');
+  },
+
+  /**
+   * Phase 1 of a normal master-password change. Verifies the current password
+   * and returns old/new hashes without committing the new one.
+   *
+   * Backend header only:
+   *   POST /auth/prepare-password-change {current_password, new_password}
+   *   -> {success, old_password_hash, new_password_hash, change_token}
+   *
+   * @param {Object} input
+   * @param {number} input.userId
+   * @param {string} input.currentPassword
+   * @param {string} input.newPassword
+   * @returns {Promise<DbResult & {old_password_hash?: string, new_password_hash?: string, change_token?: string}>}
+   */
+  async preparePasswordChange({ userId, currentPassword, newPassword }) {
+    throw dbNotImplemented('preparePasswordChange');
+  },
+
+  /**
+   * Phase 2 of a normal master-password change. Commits the new hash after
+   * the local vault key has been re-encrypted.
+   *
+   * Backend header only:
+   *   POST /auth/confirm-password-change {change_token}
+   *   -> {success, token?, expires_at?}
+   *
+   * @param {Object} input
+   * @param {number} input.userId
+   * @param {string} input.changeToken
+   * @returns {Promise<DbResult & {token?: string, expires_at?: string}>}
+   */
+  async confirmPasswordChange({ userId, changeToken }) {
+    throw dbNotImplemented('confirmPasswordChange');
   },
 
   /**
@@ -259,24 +334,6 @@ const DBFunctionality = {
    */
   async updateAccount({ userId, email }) {
     throw dbNotImplemented('updateAccount');
-  },
-
-  /**
-   * Change the master password (hash the new password before storing).
-   *
-   * SQL      : UPDATE user SET master_password_hash = ? WHERE user_id = ?
-   * UI       : options/options.js · handlePasswordChange()  (replaces PUT /account
-   *            with {current_password, new_password})
-   * Tables   : user
-   *
-   * @param {Object} input
-   * @param {number} input.userId
-   * @param {string} input.currentPassword  verify first
-   * @param {string} input.newPassword
-   * @returns {Promise<DbResult>}
-   */
-  async updateMasterPassword({ userId, currentPassword, newPassword }) {
-    throw dbNotImplemented('updateMasterPassword');
   },
 
   /**
