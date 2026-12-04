@@ -18,7 +18,7 @@
  *                               POST /auth/verify-security-answers  DBFunctionality.verifySecurityAnswers()
  *                               POST /auth/prepare-password-reset   DBFunctionality.preparePasswordReset()
  *                               POST /auth/confirm-password-reset   DBFunctionality.confirmPasswordReset()
- *   options/options.js          POST /auth/verify-password          DBFunctionality.verifyMasterPassword()
+ *   options/options.js          POST /auth/verify-password          DBFunctionality.verifyPassword()
  *                               POST /auth/prepare-password-change  DBFunctionality.preparePasswordChange()
  *                               POST /auth/confirm-password-change  DBFunctionality.confirmPasswordChange()
  *   panels/credentials.js       POST /credentials                   DBFunctionality.getCredentials()
@@ -42,7 +42,7 @@
  *
  * ── How to implement ──────────────────────────────────────────────────────
  * Each function should either:
- *   (a) call the matching backend endpoint backed by `api/DBConnection.java`
+ *   (a) call the matching backend endpoint backed by `api/DBFunctionality.java`
  *       and return its JSON, or
  *   (b) talk to the Java backend at API_CONFIG.BASE_URL.
  *
@@ -197,8 +197,8 @@ const DBFunctionality = {
    * @param {string} input.password
    * @returns {Promise<DbResult & {password_hash?: string}>}
    */
-  async verifyMasterPassword({ username, password }) {
-    throw dbNotImplemented('verifyMasterPassword');
+  async verifyPassword({ username, password }) {
+    throw dbNotImplemented('verifyPassword');
   },
 
   /**

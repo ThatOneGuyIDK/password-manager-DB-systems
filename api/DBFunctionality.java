@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** JDBC operations for the SecureVault MariaDB schema. */
 public class DBFunctionality {
@@ -253,9 +254,24 @@ public class DBFunctionality {
             boolean valid = bcryptMatches(password, hash);
             recordLogin(userId, valid);
             if (!valid) return failure("Invalid username or password");
+
+            String sessionToken = UUID.randomUUID().toString();
+            String expiresAt = Instant.now().plusSeconds(30L * 60L).toString();
+            ensureSessionTokenTable();
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO session_token (token, user_id, expires_at) " +
+                    "VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL 30 MINUTE)")) {
+                insert.setString(1, sessionToken);
+                insert.setLong(2, userId);
+                insert.executeUpdate();
+            }
+
             Map<String, Object> out = success();
             out.put("user_id", userId);
             out.put("username", foundUsername);
+            out.put("password_hash", hash);
+            out.put("token", sessionToken);
+            out.put("expires_at", expiresAt);
             return out;
         } catch (Exception e) {
             return databaseFailure();
@@ -288,6 +304,7 @@ public class DBFunctionality {
                             if (rs != null && rs.next()) {
                                 Map<String, Object> out = success();
                                 out.put("user_id", rs.getLong("new_user_id"));
+                                out.put("password_hash", passwordHash);
                                 return out;
                             }
                         }
@@ -321,7 +338,7 @@ public class DBFunctionality {
                                                      List<Map<String, Object>> answers) {
         if (answers == null || answers.isEmpty()) return failure("Security answers are required");
         String sql = """
-            SELECT msq.sq_id, msq.answer_hash
+            SELECT u.user_id, u.master_password_hash, msq.sq_id, msq.answer_hash
             FROM `user` u
             JOIN mastersecurityquestion msq ON msq.user_id = u.user_id
             WHERE u.username = ? AND u.email = ?
@@ -330,8 +347,14 @@ public class DBFunctionality {
             ps.setString(1, username);
             ps.setString(2, email);
             Map<Long, String> stored = new HashMap<>();
+            long userId = -1;
+            String oldPasswordHash = null;
             try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) stored.put(rs.getLong("sq_id"), rs.getString("answer_hash"));
+                while (rs.next()) {
+                    userId = rs.getLong("user_id");
+                    oldPasswordHash = rs.getString("master_password_hash");
+                    stored.put(rs.getLong("sq_id"), rs.getString("answer_hash"));
+                }
             }
             if (stored.isEmpty() || stored.size() != answers.size())
                 return failure("Security answers did not match");
@@ -343,19 +366,65 @@ public class DBFunctionality {
                 if (hash == null || !bcryptMatches(plain.trim().toLowerCase(), hash))
                     return failure("Security answers did not match");
             }
-            return success();
+
+            String resetToken = UUID.randomUUID().toString();
+            ensurePasswordResetTable();
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO password_reset_token (token, user_id, expires_at) " +
+                    "VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL 10 MINUTE)")) {
+                insert.setString(1, resetToken);
+                insert.setLong(2, userId);
+                insert.executeUpdate();
+            }
+
+            Map<String, Object> out = success();
+            out.put("reset_token", resetToken);
+            out.put("user_id", userId);
+            out.put("old_password_hash", oldPasswordHash);
+            return out;
         } catch (Exception e) { return databaseFailure(); }
     }
 
-    /** Caller must invoke this only after successfully verifying recovery answers. */
-    public Map<String, Object> resetPassword(String username, String email, String newPassword) {
-        if (newPassword == null || newPassword.isEmpty()) return failure("New password is required");
-        try {
-            String hash = bcryptHash(newPassword);
-            int changed = update("UPDATE `user` SET master_password_hash=? WHERE username=? AND email=?",
-                    hash, username, email);
-            return changed == 1 ? success() : failure("Account not found");
-        } catch (Exception e) { return databaseFailure(); }
+    // Password reset is intentionally split into preparePasswordReset +
+    // confirmPasswordReset below. The browser re-encrypts its local master key
+    // with the new hash before the DB hash is overwritten.
+
+    private void ensureSessionTokenTable() throws SQLException {
+        try (Statement st = connection.createStatement()) {
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS session_token (
+                    token varchar(64) NOT NULL PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    expires_at TIMESTAMP NOT NULL
+                )
+                """);
+        }
+    }
+
+    private void ensurePasswordResetTable() throws SQLException {
+        try (Statement st = connection.createStatement()) {
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS password_reset_token (
+                    token varchar(64) NOT NULL PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    new_password_hash varchar(255),
+                    expires_at TIMESTAMP NOT NULL
+                )
+                """);
+        }
+    }
+
+    private void ensurePasswordChangeTable() throws SQLException {
+        try (Statement st = connection.createStatement()) {
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS password_change_token (
+                    token varchar(64) NOT NULL PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    new_password_hash varchar(255) NOT NULL,
+                    expires_at TIMESTAMP NOT NULL
+                )
+                """);
+        }
     }
 
     public Map<String, Object> recordLogin(long userId, boolean successful) {
@@ -395,32 +464,9 @@ public class DBFunctionality {
         } catch (SQLException e) { return databaseFailure(); }
     }
 
-    public Map<String, Object> updateMasterPassword(long userId, String currentPassword, String newPassword) {
-        if (currentPassword == null || newPassword == null || newPassword.isEmpty())
-            return failure("Current and new passwords are required");
-        try {
-            return transaction(() -> {
-                String oldHash;
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "SELECT master_password_hash FROM `user` WHERE user_id=? FOR UPDATE")) {
-                    ps.setLong(1, userId);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) return failure("Account not found");
-                        oldHash = rs.getString("master_password_hash");
-                    }
-                }
-                if (!bcryptMatches(currentPassword, oldHash)) return failure("Current password is incorrect");
-                String newHash = bcryptHash(newPassword);
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "UPDATE `user` SET master_password_hash=? WHERE user_id=?")) {
-                    ps.setString(1, newHash);
-                    ps.setLong(2, userId);
-                    if (ps.executeUpdate() != 1) throw new SQLException("Account update failed");
-                }
-                return success();
-            });
-        } catch (Exception e) { return databaseFailure(); }
-    }
+    // Password change is intentionally split into preparePasswordChange +
+    // confirmPasswordChange below. The browser re-encrypts its local master key
+    // before the DB hash is overwritten.
 
     public Map<String, Object> updateMasterSecurityAnswers(long userId, List<Map<String, Object>> answers) {
         if (answers == null || answers.isEmpty()) return failure("Security answers are required");
@@ -705,8 +751,6 @@ public class DBFunctionality {
         if (importData == null) return failure("Import data is required");
         int imported = 0;
         for (Map<String, Object> item : importData) {
-            // Never accept a plaintext "password" field here. The caller must
-            // encrypt it client-side and provide encrypted_password JSON.
             String encrypted = asString(item.get("encrypted_password"));
             if (encrypted == null || encrypted.isBlank())
                 return failure("Each imported row must contain encrypted_password");
@@ -725,5 +769,153 @@ public class DBFunctionality {
         Map<String, Object> out = success();
         out.put("importedCount", imported);
         return out;
+    }
+
+    public Map<String, Object> verifyPassword(String username, String password) {
+        if (username == null || password == null) return failure("Invalid username or password");
+        String sql = "SELECT user_id, master_password_hash FROM `user` WHERE username = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, username.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return failure("Invalid username or password");
+                String hash = rs.getString("master_password_hash");
+                if (!bcryptMatches(password, hash)) return failure("Invalid username or password");
+                Map<String, Object> out = success();
+                out.put("user_id", rs.getLong("user_id"));
+                out.put("password_hash", hash);
+                return out;
+            }
+        } catch (Exception e) {
+            return databaseFailure();
+        }
+    }
+
+    public Map<String, Object> preparePasswordReset(String resetToken, String newPassword) {
+        if (resetToken == null || resetToken.isBlank()) return failure("Reset token is required");
+        if (newPassword == null || newPassword.isEmpty()) return failure("New password is required");
+        try {
+            ensurePasswordResetTable();
+            return transaction(() -> {
+                long userId;
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT user_id FROM password_reset_token WHERE token=? AND expires_at > CURRENT_TIMESTAMP FOR UPDATE")) {
+                    ps.setString(1, resetToken);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return failure("Reset token is invalid or expired");
+                        userId = rs.getLong("user_id");
+                    }
+                }
+
+                String oldHash;
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT master_password_hash FROM `user` WHERE user_id=? FOR UPDATE")) {
+                    ps.setLong(1, userId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return failure("Account not found");
+                        oldHash = rs.getString("master_password_hash");
+                    }
+                }
+
+                String newHash = bcryptHash(newPassword);
+                update("UPDATE password_reset_token SET new_password_hash=? WHERE token=?", newHash, resetToken);
+
+                Map<String, Object> out = success();
+                out.put("old_password_hash", oldHash);
+                out.put("new_password_hash", newHash);
+                out.put("reset_token", resetToken);
+                return out;
+            });
+        } catch (Exception e) {
+            return databaseFailure();
+        }
+    }
+
+    public Map<String, Object> confirmPasswordReset(String resetToken) {
+        if (resetToken == null || resetToken.isBlank()) return failure("Reset token is required");
+        try {
+            ensurePasswordResetTable();
+            return transaction(() -> {
+                long userId;
+                String newHash;
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT user_id, new_password_hash FROM password_reset_token " +
+                        "WHERE token=? AND new_password_hash IS NOT NULL AND expires_at > CURRENT_TIMESTAMP FOR UPDATE")) {
+                    ps.setString(1, resetToken);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return failure("Reset token is invalid or expired");
+                        userId = rs.getLong("user_id");
+                        newHash = rs.getString("new_password_hash");
+                    }
+                }
+
+                if (update("UPDATE `user` SET master_password_hash=? WHERE user_id=?", newHash, userId) != 1)
+                    return failure("Account not found");
+                update("DELETE FROM password_reset_token WHERE token=?", resetToken);
+                return success();
+            });
+        } catch (Exception e) {
+            return databaseFailure();
+        }
+    }
+
+    public Map<String, Object> preparePasswordChange(long userId, String currentPassword, String newPassword) {
+        if (currentPassword == null || newPassword == null || newPassword.isEmpty())
+            return failure("Current and new passwords are required");
+        try {
+            ensurePasswordChangeTable();
+            return transaction(() -> {
+                String oldHash;
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT master_password_hash FROM `user` WHERE user_id=? FOR UPDATE")) {
+                    ps.setLong(1, userId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return failure("Account not found");
+                        oldHash = rs.getString("master_password_hash");
+                    }
+                }
+                if (!bcryptMatches(currentPassword, oldHash)) return failure("Current password is incorrect");
+
+                String newHash = bcryptHash(newPassword);
+                String changeToken = UUID.randomUUID().toString();
+                update("INSERT INTO password_change_token (token, user_id, new_password_hash, expires_at) " +
+                       "VALUES (?, ?, ?, CURRENT_TIMESTAMP + INTERVAL 10 MINUTE)",
+                       changeToken, userId, newHash);
+
+                Map<String, Object> out = success();
+                out.put("old_password_hash", oldHash);
+                out.put("new_password_hash", newHash);
+                out.put("change_token", changeToken);
+                return out;
+            });
+        } catch (Exception e) {
+            return databaseFailure();
+        }
+    }
+
+    public Map<String, Object> confirmPasswordChange(long userId, String changeToken) {
+        if (changeToken == null || changeToken.isBlank()) return failure("Change token is required");
+        try {
+            ensurePasswordChangeTable();
+            return transaction(() -> {
+                String newHash;
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT new_password_hash FROM password_change_token " +
+                        "WHERE token=? AND user_id=? AND expires_at > CURRENT_TIMESTAMP FOR UPDATE")) {
+                    ps.setString(1, changeToken);
+                    ps.setLong(2, userId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) return failure("Change token is invalid or expired");
+                        newHash = rs.getString("new_password_hash");
+                    }
+                }
+
+                if (update("UPDATE `user` SET master_password_hash=? WHERE user_id=?", newHash, userId) != 1)
+                    return failure("Account not found");
+                update("DELETE FROM password_change_token WHERE token=?", changeToken);
+                return success();
+            });
+        } catch (Exception e) {
+            return databaseFailure();
+        }
     }
 }
