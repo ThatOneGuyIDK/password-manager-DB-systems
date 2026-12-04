@@ -24,3 +24,8 @@ sourceSets {
         }
     }
 }
+
+tasks.register('testConnection', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'api.DBConnectionTest'
+}

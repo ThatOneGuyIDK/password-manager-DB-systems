@@ -31,6 +31,9 @@ set +a
 
 for .env file (it has db credentials)
 
+Test connection:
+./gradlew testConnection
+
 
 Database Information:
 Database engine: MySQL 8.4

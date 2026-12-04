@@ -41,8 +41,9 @@ public final class DBConnection {
         String database = System.getenv("DB_NAME");
         String port = System.getenv("DB_PORT");
 
-        String url = "jdbc:mysql://" + host + ":" + port
-            + "/" + database;
+    String url = "jdbc:mysql://" + host + ":" + port
+            + "/" + database
+            + "?allowPublicKeyRetrieval=true";
 
         return DriverManager.getConnection(url, user, password);
     }
