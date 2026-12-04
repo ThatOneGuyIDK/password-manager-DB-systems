@@ -1,5 +1,4 @@
 package api;
-
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -12,12 +11,18 @@ public final class DBConnection {
     }
 
     public static Connection open() throws SQLException {
-        String url = System.getenv().getOrDefault(
-                "SECUREVAULT_DB_URL",
-                "jdbc:mysql://localhost:3307/password_manager?useUnicode=true&characterEncoding=UTF-8&useSSL=false&serverTimezone=UTC");
-        String user = System.getenv().getOrDefault("SECUREVAULT_DB_USER", "root");
-        String password = System.getenv().getOrDefault("SECUREVAULT_DB_PASSWORD", "");
+        String host = System.getenv("DB_HOST");
+        String user = System.getenv("DB_USER");
+        String password = System.getenv("DB_PASSWORD");
+        String database = System.getenv("DB_NAME");
+        String port = System.getenv("DB_PORT");
+
+    String url = "jdbc:mysql://" + host + ":" + port
+            + "/" + database
+            + "?allowPublicKeyRetrieval=true";
 
         return DriverManager.getConnection(url, user, password);
     }
 }
+    
+    

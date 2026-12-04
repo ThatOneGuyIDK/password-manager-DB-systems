@@ -1,0 +1,31 @@
+plugins {
+    id 'java'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.mysql:mysql-connector-j:8.4.0'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['.']
+            include 'api/**/*.java'
+        }
+    }
+}
+
+tasks.register('testConnection', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'api.DBConnectionTest'
+}
