@@ -1,1 +1,26 @@
+# IntelliJ
+.idea/
+*.iml
+out/
+
+# Gradle
+.gradle/
+build/
+
+# Java
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Node.js
+node_modules/
+
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+service-account.json
+application_default_credentials.json
+
+# macOS
+.DS_Store
