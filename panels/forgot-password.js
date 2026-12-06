@@ -216,6 +216,15 @@ async function handlePasswordReset(e) {
       return;
     }
 
+    // The server returns a signed commit token; confirm must use this token,
+    // not the earlier security-answer token.
+    const confirmToken = prepared.reset_token || prepared.resetToken || null;
+    if (!confirmToken) {
+      showToast('The server did not return a reset confirmation token.', 'error');
+      return;
+    }
+    resetContext.token = confirmToken;
+
     const newPasswordHash = prepared.new_password_hash || prepared.password_hash || null;
     if (!newPasswordHash) {
       showToast('The server did not return the new verification data.', 'error');
@@ -272,6 +281,7 @@ async function handlePasswordReset(e) {
     }
 
     passwordCommitted = true;
+    resetContext.token = null;
   } catch (error) {
     console.error('Password reset failed:', error);
 
@@ -323,11 +333,12 @@ function handlePasswordStrength(e) {
   strengthContainer.style.display = 'block';
   const strength = CryptoUtils.calculateStrength(password);
   const info = CryptoUtils.getStrengthInfo(strength);
+  const level = info.label.toLowerCase().replace(/\s+/g, '-');
 
   strengthFill.style.width = `${strength}%`;
-  strengthFill.style.backgroundColor = info.color;
+  strengthFill.className = `strength-fill ${level}`;
+  strengthText.className = `strength-text ${level}`;
   strengthText.textContent = info.label;
-  strengthText.style.color = info.color;
 }
 
 // ==================== Utility Functions ====================

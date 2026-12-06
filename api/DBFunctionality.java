@@ -16,15 +16,20 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /** JDBC operations for the SecureVault MariaDB schema. */
 public class DBFunctionality {
     private final Connection connection;
+    private final TokenService tokens;
 
     /** Supply a request-scoped JDBC connection (do not share one concurrently). */
     public DBFunctionality(Connection connection) {
+        this(connection, TokenService.fromEnvironment());
+    }
+
+    public DBFunctionality(Connection connection, TokenService tokens) {
         this.connection = connection;
+        this.tokens = tokens;
     }
 
     @FunctionalInterface
@@ -255,16 +260,8 @@ public class DBFunctionality {
             recordLogin(userId, valid);
             if (!valid) return failure("Invalid username or password");
 
-            String sessionToken = UUID.randomUUID().toString();
-            String expiresAt = Instant.now().plusSeconds(30L * 60L).toString();
-            ensureSessionTokenTable();
-            try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO session_token (token, user_id, expires_at) " +
-                    "VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL 30 MINUTE)")) {
-                insert.setString(1, sessionToken);
-                insert.setLong(2, userId);
-                insert.executeUpdate();
-            }
+            String sessionToken = tokens.issueSession(userId, hash);
+            String expiresAt = Instant.now().plusSeconds(TokenService.SESSION_TTL_SECONDS).toString();
 
             Map<String, Object> out = success();
             out.put("user_id", userId);
@@ -367,15 +364,7 @@ public class DBFunctionality {
                     return failure("Security answers did not match");
             }
 
-            String resetToken = UUID.randomUUID().toString();
-            ensurePasswordResetTable();
-            try (PreparedStatement insert = connection.prepareStatement(
-                    "INSERT INTO password_reset_token (token, user_id, expires_at) " +
-                    "VALUES (?, ?, CURRENT_TIMESTAMP + INTERVAL 10 MINUTE)")) {
-                insert.setString(1, resetToken);
-                insert.setLong(2, userId);
-                insert.executeUpdate();
-            }
+            String resetToken = tokens.issueReset(userId, oldPasswordHash);
 
             Map<String, Object> out = success();
             out.put("reset_token", resetToken);
@@ -389,44 +378,6 @@ public class DBFunctionality {
     // confirmPasswordReset below. The browser re-encrypts its local master key
     // with the new hash before the DB hash is overwritten.
 
-    private void ensureSessionTokenTable() throws SQLException {
-        try (Statement st = connection.createStatement()) {
-            st.executeUpdate("""
-                CREATE TABLE IF NOT EXISTS session_token (
-                    token varchar(64) NOT NULL PRIMARY KEY,
-                    user_id INT NOT NULL,
-                    expires_at TIMESTAMP NOT NULL
-                )
-                """);
-        }
-    }
-
-    private void ensurePasswordResetTable() throws SQLException {
-        try (Statement st = connection.createStatement()) {
-            st.executeUpdate("""
-                CREATE TABLE IF NOT EXISTS password_reset_token (
-                    token varchar(64) NOT NULL PRIMARY KEY,
-                    user_id INT NOT NULL,
-                    new_password_hash varchar(255),
-                    expires_at TIMESTAMP NOT NULL
-                )
-                """);
-        }
-    }
-
-    private void ensurePasswordChangeTable() throws SQLException {
-        try (Statement st = connection.createStatement()) {
-            st.executeUpdate("""
-                CREATE TABLE IF NOT EXISTS password_change_token (
-                    token varchar(64) NOT NULL PRIMARY KEY,
-                    user_id INT NOT NULL,
-                    new_password_hash varchar(255) NOT NULL,
-                    expires_at TIMESTAMP NOT NULL
-                )
-                """);
-        }
-    }
-
     public Map<String, Object> recordLogin(long userId, boolean successful) {
         try {
             update("INSERT INTO loginhistory (user_id, login_time, success) VALUES (?, CURRENT_TIMESTAMP(6), ?)",
@@ -439,8 +390,15 @@ public class DBFunctionality {
         int safeLimit = Math.min(Math.max(limit, 1), 100);
         String sql = "SELECT user_id, login_time, success FROM loginhistory WHERE user_id=? ORDER BY login_time DESC LIMIT ?";
         try {
+            List<Map<String, Object>> history = queryRows(sql, List.of(userId, safeLimit));
+            for (Map<String, Object> entry : history) {
+                Object successValue = entry.get("success");
+                entry.put("success", Boolean.TRUE.equals(successValue)
+                        || (successValue instanceof Number number && number.intValue() == 1)
+                        || "1".equals(asString(successValue)));
+            }
             Map<String, Object> out = success();
-            out.put("history", queryRows(sql, List.of(userId, safeLimit)));
+            out.put("history", history);
             return out;
         } catch (SQLException e) { return databaseFailure(); }
     }
@@ -457,9 +415,11 @@ public class DBFunctionality {
         } catch (SQLException e) { return databaseFailure(); }
     }
 
-    public Map<String, Object> updateAccount(long userId, String email) {
+    public Map<String, Object> updateAccount(long userId, String email, String firstName, String lastName) {
         try {
-            int changed = update("UPDATE `user` SET email=? WHERE user_id=?", email, userId);
+            int changed = update(
+                    "UPDATE `user` SET email=?, first_name=?, last_name=? WHERE user_id=?",
+                    email, firstName, lastName, userId);
             return changed == 1 ? success() : failure("Account not found or unchanged");
         } catch (SQLException e) { return databaseFailure(); }
     }
@@ -755,8 +715,10 @@ public class DBFunctionality {
             if (encrypted == null || encrypted.isBlank())
                 return failure("Each imported row must contain encrypted_password");
             String siteName = asString(item.get("site_name"));
-            String siteUrl = asString(item.get("url"));
+            String siteUrl = asString(item.get("site_url"));
+            if (siteUrl == null) siteUrl = asString(item.get("url"));
             String category = asString(item.get("category"));
+            if (category == null) category = asString(item.get("category_name"));
             String username = asString(item.get("username"));
             String email = asString(item.get("email"));
             String notes = asString(item.get("notes"));
@@ -794,17 +756,9 @@ public class DBFunctionality {
         if (resetToken == null || resetToken.isBlank()) return failure("Reset token is required");
         if (newPassword == null || newPassword.isEmpty()) return failure("New password is required");
         try {
-            ensurePasswordResetTable();
             return transaction(() -> {
-                long userId;
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "SELECT user_id FROM password_reset_token WHERE token=? AND expires_at > CURRENT_TIMESTAMP FOR UPDATE")) {
-                    ps.setString(1, resetToken);
-                    try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) return failure("Reset token is invalid or expired");
-                        userId = rs.getLong("user_id");
-                    }
-                }
+                long userId = tokens.readUserId(resetToken).orElse(-1L);
+                if (userId <= 0) return failure("Reset token is invalid or expired");
 
                 String oldHash;
                 try (PreparedStatement ps = connection.prepareStatement(
@@ -816,13 +770,16 @@ public class DBFunctionality {
                     }
                 }
 
+                if (tokens.validateReset(resetToken, oldHash).isEmpty())
+                    return failure("Reset token is invalid or expired");
+
                 String newHash = bcryptHash(newPassword);
-                update("UPDATE password_reset_token SET new_password_hash=? WHERE token=?", newHash, resetToken);
+                String confirmToken = tokens.issueResetCommit(userId, oldHash, newHash);
 
                 Map<String, Object> out = success();
                 out.put("old_password_hash", oldHash);
                 out.put("new_password_hash", newHash);
-                out.put("reset_token", resetToken);
+                out.put("reset_token", confirmToken);
                 return out;
             });
         } catch (Exception e) {
@@ -833,24 +790,27 @@ public class DBFunctionality {
     public Map<String, Object> confirmPasswordReset(String resetToken) {
         if (resetToken == null || resetToken.isBlank()) return failure("Reset token is required");
         try {
-            ensurePasswordResetTable();
             return transaction(() -> {
-                long userId;
-                String newHash;
+                long userId = tokens.readUserId(resetToken).orElse(-1L);
+                if (userId <= 0) return failure("Reset token is invalid or expired");
+
+                String oldHash;
                 try (PreparedStatement ps = connection.prepareStatement(
-                        "SELECT user_id, new_password_hash FROM password_reset_token " +
-                        "WHERE token=? AND new_password_hash IS NOT NULL AND expires_at > CURRENT_TIMESTAMP FOR UPDATE")) {
-                    ps.setString(1, resetToken);
+                        "SELECT master_password_hash FROM `user` WHERE user_id=? FOR UPDATE")) {
+                    ps.setLong(1, userId);
                     try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) return failure("Reset token is invalid or expired");
-                        userId = rs.getLong("user_id");
-                        newHash = rs.getString("new_password_hash");
+                        if (!rs.next()) return failure("Account not found");
+                        oldHash = rs.getString("master_password_hash");
                     }
                 }
 
-                if (update("UPDATE `user` SET master_password_hash=? WHERE user_id=?", newHash, userId) != 1)
+                TokenService.TokenData data = tokens.validateResetCommit(resetToken, oldHash).orElse(null);
+                if (data == null || data.newPasswordHash() == null)
+                    return failure("Reset token is invalid or expired");
+
+                if (update("UPDATE `user` SET master_password_hash=? WHERE user_id=?",
+                        data.newPasswordHash(), userId) != 1)
                     return failure("Account not found");
-                update("DELETE FROM password_reset_token WHERE token=?", resetToken);
                 return success();
             });
         } catch (Exception e) {
@@ -862,7 +822,6 @@ public class DBFunctionality {
         if (currentPassword == null || newPassword == null || newPassword.isEmpty())
             return failure("Current and new passwords are required");
         try {
-            ensurePasswordChangeTable();
             return transaction(() -> {
                 String oldHash;
                 try (PreparedStatement ps = connection.prepareStatement(
@@ -876,10 +835,7 @@ public class DBFunctionality {
                 if (!bcryptMatches(currentPassword, oldHash)) return failure("Current password is incorrect");
 
                 String newHash = bcryptHash(newPassword);
-                String changeToken = UUID.randomUUID().toString();
-                update("INSERT INTO password_change_token (token, user_id, new_password_hash, expires_at) " +
-                       "VALUES (?, ?, ?, CURRENT_TIMESTAMP + INTERVAL 10 MINUTE)",
-                       changeToken, userId, newHash);
+                String changeToken = tokens.issueChangeCommit(userId, oldHash, newHash);
 
                 Map<String, Object> out = success();
                 out.put("old_password_hash", oldHash);
@@ -895,27 +851,56 @@ public class DBFunctionality {
     public Map<String, Object> confirmPasswordChange(long userId, String changeToken) {
         if (changeToken == null || changeToken.isBlank()) return failure("Change token is required");
         try {
-            ensurePasswordChangeTable();
             return transaction(() -> {
-                String newHash;
+                String oldHash;
                 try (PreparedStatement ps = connection.prepareStatement(
-                        "SELECT new_password_hash FROM password_change_token " +
-                        "WHERE token=? AND user_id=? AND expires_at > CURRENT_TIMESTAMP FOR UPDATE")) {
-                    ps.setString(1, changeToken);
-                    ps.setLong(2, userId);
+                        "SELECT master_password_hash FROM `user` WHERE user_id=? FOR UPDATE")) {
+                    ps.setLong(1, userId);
                     try (ResultSet rs = ps.executeQuery()) {
-                        if (!rs.next()) return failure("Change token is invalid or expired");
-                        newHash = rs.getString("new_password_hash");
+                        if (!rs.next()) return failure("Account not found");
+                        oldHash = rs.getString("master_password_hash");
                     }
                 }
 
+                TokenService.TokenData data = tokens.validateChangeCommit(changeToken, oldHash).orElse(null);
+                if (data == null || data.userId() != userId || data.newPasswordHash() == null)
+                    return failure("Change token is invalid or expired");
+
+                String newHash = data.newPasswordHash();
                 if (update("UPDATE `user` SET master_password_hash=? WHERE user_id=?", newHash, userId) != 1)
                     return failure("Account not found");
-                update("DELETE FROM password_change_token WHERE token=?", changeToken);
-                return success();
+
+                Map<String, Object> out = success();
+                out.put("token", tokens.issueSession(userId, newHash));
+                out.put("expires_at", Instant.now().plusSeconds(TokenService.SESSION_TTL_SECONDS).toString());
+                return out;
             });
         } catch (Exception e) {
             return databaseFailure();
+        }
+    }
+
+    /** Validate a stateless session token against the user's current password hash. */
+    public Map<String, Object> validateSessionToken(String sessionToken) {
+        if (sessionToken == null || sessionToken.isBlank()) return failure("Session token is invalid");
+        long userId = tokens.readUserId(sessionToken).orElse(-1L);
+        if (userId <= 0) return failure("Session token is invalid");
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT user_id, username, master_password_hash FROM `user` WHERE user_id=?")) {
+            ps.setLong(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return failure("Session token is invalid");
+                String currentHash = rs.getString("master_password_hash");
+                TokenService.TokenData data = tokens.validateSession(sessionToken, currentHash).orElse(null);
+                if (data == null || data.userId() != userId) return failure("Session token is invalid");
+                Map<String, Object> out = success();
+                out.put("user_id", userId);
+                out.put("username", rs.getString("username"));
+                out.put("expires_at", data.expiresAt().toString());
+                return out;
+            }
+        } catch (Exception e) {
+            return failure("Session token is invalid");
         }
     }
 }

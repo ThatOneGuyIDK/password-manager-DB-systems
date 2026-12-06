@@ -140,6 +140,12 @@ function setupEventListeners() {
   // Modal actions
   document.getElementById('toggle-modal-password').addEventListener('click', togglePasswordVisibility);
   document.getElementById('edit-credential-btn').addEventListener('click', handleEditCredential);
+  document.getElementById('edit-credential-form').addEventListener('submit', saveEditCredential);
+  document.getElementById('cancel-edit-btn').addEventListener('click', closeEditModal);
+  document.getElementById('close-edit-modal').addEventListener('click', closeEditModal);
+  document.getElementById('edit-credential-modal').addEventListener('click', (e) => {
+    if (e.target.id === 'edit-credential-modal') closeEditModal();
+  });
   document.getElementById('delete-credential-btn').addEventListener('click', handleDeleteCredential);
   document.getElementById('fill-credential-btn').addEventListener('click', handleAutoFill);
 
@@ -408,9 +414,10 @@ function renderCredentialList() {
       <div class="empty-state">
         <div class="empty-state-icon">🔑</div>
         <p class="empty-state-text">No credentials found</p>
-        <button class="btn btn-primary mt-2" onclick="switchTab('add')">Add your first credential</button>
+        <button class="btn btn-primary mt-2" id="add-first-credential-btn" type="button">Add your first credential</button>
       </div>
     `;
+    document.getElementById('add-first-credential-btn').addEventListener('click', () => switchTab('add'));
     return;
   }
 
@@ -573,7 +580,7 @@ async function checkSecurityAnswer() {
   }
 
   resultEl.textContent = 'Checking…';
-  resultEl.style.color = '';
+  resultEl.className = 'text-muted';
 
   let matched = false;
   for (const question of currentCredentialQuestions) {
@@ -589,7 +596,7 @@ async function checkSecurityAnswer() {
   }
 
   resultEl.textContent = matched ? '✅ Correct' : '❌ Not quite';
-  resultEl.style.color = matched ? '#22c55e' : '#ef4444';
+  resultEl.className = matched ? 'text-success' : 'text-error';
 }
 
 function closeModal() {
@@ -725,11 +732,12 @@ function updatePasswordStrength(e) {
   strengthContainer.style.display = 'block';
   const strength = CryptoUtils.calculateStrength(password);
   const info = CryptoUtils.getStrengthInfo(strength);
+  const level = info.label.toLowerCase().replace(/\s+/g, '-');
 
   strengthFill.style.width = `${strength}%`;
-  strengthFill.style.backgroundColor = info.color;
+  strengthFill.className = `strength-fill ${level}`;
+  strengthText.className = `strength-text ${level}`;
   strengthText.textContent = info.label;
-  strengthText.style.color = info.color;
 }
 
 // ==================== Edit Credential ====================
@@ -737,55 +745,60 @@ function updatePasswordStrength(e) {
 function handleEditCredential() {
   if (!currentCredential) return;
 
-  const newSite = prompt('Edit site name:', currentCredential.site_name);
-  if (newSite === null) return;
+  document.getElementById('edit-site-name').value = currentCredential.site_name || '';
+  document.getElementById('edit-category').value = currentCredential.category_name || '';
+  document.getElementById('edit-username').value = currentCredential.username || '';
+  document.getElementById('edit-password').value = currentCredential.decryptedPassword === '••••••••'
+    ? ''
+    : (currentCredential.decryptedPassword || '');
+  document.getElementById('edit-notes').value = currentCredential.decryptedNotes || '';
+  document.getElementById('edit-credential-modal').classList.remove('hidden');
+}
 
-  const newUser = prompt('Edit username:', currentCredential.username);
-  if (newUser === null) return;
+function closeEditModal() {
+  document.getElementById('edit-credential-modal').classList.add('hidden');
+}
 
-  const newPass = prompt('Edit password (leave blank to keep current):', '');
-  if (newPass === null) return;
+async function saveEditCredential(e) {
+  e.preventDefault();
+  if (!currentCredential) return;
 
-  const passwordToSave = newPass || currentCredential.decryptedPassword;
-  if (!passwordToSave || passwordToSave === '••••••••') {
-    showToast('The current password could not be decrypted. Enter a new password instead.', 'error');
-    return;
-  }
+  const password = document.getElementById('edit-password').value;
+  const passwordToSave = password && password !== '••••••••' ? password : null;
 
-  const newCategory = prompt('Edit category:', currentCredential.category_name || '');
-  if (newCategory === null) return;
-
-  const newNotes = prompt('Edit notes:', currentCredential.decryptedNotes || '');
-  if (newNotes === null) return;
-
-  saveEditedCredential({
-    site_name: newSite,
-    username: newUser,
+  await saveEditedCredential({
+    site_name: document.getElementById('edit-site-name').value.trim(),
+    category: document.getElementById('edit-category').value.trim(),
+    username: document.getElementById('edit-username').value.trim(),
     password: passwordToSave,
-    category: newCategory,
-    notes: newNotes
+    notes: document.getElementById('edit-notes').value
   });
 }
 
 async function saveEditedCredential(data) {
   try {
     const { password, notes, ...searchableFields } = data;
-    const encryptedPassword = await CryptoUtils.encrypt(password, masterKey);
     const encryptedNotes = notes
       ? JSON.stringify(await CryptoUtils.encrypt(notes, masterKey))
       : '';
+
+    const body = {
+      credential_id: currentCredential.credential_id,
+      ...searchableFields,
+      notes: encryptedNotes
+    };
+
+    if (password) {
+      const encryptedPassword = await CryptoUtils.encrypt(password, masterKey);
+      body.encrypted_password = JSON.stringify(encryptedPassword);
+    }
 
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.UPDATE_CREDENTIAL}`,
       {
         method: 'PUT',
         headers: await SecureStorage.authHeaders(),
-        body: JSON.stringify({
-          credential_id: currentCredential.credential_id,
-          ...searchableFields,
-          notes: encryptedNotes,
-          encrypted_password: JSON.stringify(encryptedPassword)
-        })
+        body: JSON.stringify(body)
       }
     );
 
@@ -793,6 +806,7 @@ async function saveEditedCredential(data) {
 
     if (result.success) {
       showToast('Credential updated successfully', 'success');
+      closeEditModal();
       closeModal();
       await loadCredentials();
     } else {

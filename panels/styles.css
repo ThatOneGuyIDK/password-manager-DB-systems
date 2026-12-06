@@ -639,6 +639,17 @@ body {
   color: var(--text-muted);
 }
 
+.strength-fill.very-strong,
+.strength-fill.strong,
+.strength-text.very-strong,
+.strength-text.strong { background-color: var(--success-color); color: var(--success-color); }
+.strength-fill.moderate,
+.strength-text.moderate { background-color: var(--warning-color); color: var(--warning-color); }
+.strength-fill.weak,
+.strength-text.weak { background-color: var(--primary-color); color: var(--primary-color); }
+.strength-fill.very-weak,
+.strength-text.very-weak { background-color: var(--danger-color); color: var(--danger-color); }
+
 /* ===== Utility Classes ===== */
 .text-center { text-align: center; }
 .text-right { text-align: right; }

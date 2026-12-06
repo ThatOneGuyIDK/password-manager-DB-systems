@@ -332,11 +332,12 @@ function handleNewPasswordStrength(e) {
   strengthContainer.style.display = 'block';
   const strength = CryptoUtils.calculateStrength(password);
   const info = CryptoUtils.getStrengthInfo(strength);
+  const level = info.label.toLowerCase().replace(/\s+/g, '-');
 
   strengthFill.style.width = `${strength}%`;
-  strengthFill.style.backgroundColor = info.color;
+  strengthFill.className = `strength-fill ${level}`;
+  strengthText.className = `strength-text ${level}`;
   strengthText.textContent = info.label;
-  strengthText.style.color = info.color;
 }
 
 // ==================== Security Tab ====================
@@ -453,12 +454,13 @@ async function loadLoginHistory() {
       container.innerHTML = '';
 
       data.history.slice(0, 10).forEach(entry => {
+        const success = entry.success === true || entry.success === 1 || entry.success === '1';
         const item = document.createElement('div');
         item.className = 'login-history-item';
         item.innerHTML = `
           <span>${new Date(entry.login_time).toLocaleString()}</span>
-          <span class="${entry.success ? 'login-success' : 'login-failure'}">
-            ${entry.success ? '✓ Success' : '✗ Failed'}
+          <span class="${success ? 'login-success' : 'login-failure'}">
+            ${success ? '✓ Success' : '✗ Failed'}
           </span>
         `;
         container.appendChild(item);
@@ -667,13 +669,21 @@ async function importCredentials() {
   try {
     const text = await file.text();
     const data = JSON.parse(text);
+    const importData = Array.isArray(data)
+      ? data
+      : (data.credentials || data.exportData?.credentials || []);
+
+    if (!Array.isArray(importData) || importData.length === 0) {
+      showToast('No credentials found in import file', 'error');
+      return;
+    }
 
     const response = await fetch(
-      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.ADD_CREDENTIAL}`,
+      `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.IMPORT}`,
       {
         method: 'POST',
         headers: await SecureStorage.authHeaders(),
-        body: JSON.stringify({ importData: data })
+        body: JSON.stringify({ importData })
       }
     );
 

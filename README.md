@@ -41,3 +41,14 @@ Database name: password_manager
 Hosting: Google Cloud SQL
 Local proxy address: 127.0.0.1:3306
 Java database connection: api/DBConnection.java
+
+## SecureVault backend
+
+Run the Java HTTP backend with `.\gradlew.bat bootRun` (or `./gradlew bootRun`). It listens on `http://localhost:8080/api`; `GET /api/health` checks liveness. The Chrome extension uses `API_CONFIG.BASE_URL` in `utils/config.js`.
+
+Required backend environment:
+- TOKEN_SECRET: long random secret used to sign stateless session/reset/change tokens. No token tables are created.
+- MySQL connection: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME; or DB_JDBC_URL.
+- Google Cloud SQL alternative: CLOUD_SQL_INSTANCE (project:region:instance) plus DB credentials; the mysql-socket-factory-connector-j-8 dependency is included.
+
+The backend uses only the original 10 database tables. jBCrypt, Spring Boot web support, and Cloud SQL connector are normal build dependencies. See .env.example.

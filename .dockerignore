@@ -1,0 +1,10 @@
+.git
+.gradle
+build
+.env
+.env.*
+!.env.example
+.idea
+.vscode
+node_modules
+start-local.ps1

@@ -24,6 +24,7 @@ const API_CONFIG = {
     DELETE_CREDENTIAL: '/credentials',
     PASSWORD_HISTORY: '/credentials/history',
     CREDENTIAL_QUESTIONS: '/credentials/questions',
+    IMPORT: '/credentials/import',
     ACCOUNT_INFO: '/account/info',
     UPDATE_ACCOUNT: '/account',
     SECURITY_QUESTIONS: '/account/security-questions',

@@ -536,7 +536,7 @@ function showVaultImportModal() {
 
     input.value = '';
     message.textContent = '';
-    message.style.color = '';
+    message.className = 'text-muted';
     vaultImportResolver = resolve;
     modal.classList.remove('hidden');
     input.focus();
@@ -550,7 +550,7 @@ function submitVaultImport() {
 
   if (!isValidVaultKey(key)) {
     message.textContent = 'The master key must be 64 hexadecimal characters.';
-    message.style.color = '#ef4444';
+    message.className = 'text-error';
     return;
   }
 

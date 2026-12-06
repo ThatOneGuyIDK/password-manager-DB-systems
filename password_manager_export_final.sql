@@ -27,7 +27,7 @@ DELIMITER $$
 --
 -- Procedures
 --
-CREATE DEFINER=`root`@`localhost` PROCEDURE `add_credential` (IN `p_user_id` INT, IN `p_site_id` INT, IN `p_username` VARCHAR(100), IN `p_email` VARCHAR(255), IN `p_encrypted_password` TEXT, IN `p_notes` TEXT)   BEGIN
+CREATE PROCEDURE `add_credential` (IN `p_user_id` INT, IN `p_site_id` INT, IN `p_username` VARCHAR(100), IN `p_email` VARCHAR(255), IN `p_encrypted_password` TEXT, IN `p_notes` TEXT)   BEGIN
     DECLARE v_username_id INT;
     DECLARE v_cred_id INT;
 
@@ -39,12 +39,12 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `add_credential` (IN `p_user_id` INT
 
     START TRANSACTION;
 
-    INSERT INTO `Username` (username, email)
+    INSERT INTO `username` (username, email)
     VALUES (p_username, p_email);
 
     SET v_username_id = LAST_INSERT_ID();
 
-    INSERT INTO `Credential` (
+    INSERT INTO `credential` (
         user_id,
         site_id,
         username_id,
@@ -68,7 +68,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `add_credential` (IN `p_user_id` INT
         v_username_id AS new_username_id;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `check_question_subtype` (IN `p_sq_id` INT, IN `p_subtype` CHAR(1))   BEGIN
+CREATE PROCEDURE `check_question_subtype` (IN `p_sq_id` INT, IN `p_subtype` CHAR(1))   BEGIN
     DECLARE v_parent_id INT DEFAULT NULL;
     DECLARE v_conflict_id INT DEFAULT NULL;
     DECLARE v_no_row INT DEFAULT 0;
@@ -78,7 +78,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `check_question_subtype` (IN `p_sq_i
 
     -- Coordinate changes involving the same parent question.
     SELECT sq_id INTO v_parent_id
-    FROM `SecurityQuestion`
+    FROM `securityquestion`
     WHERE sq_id = p_sq_id
     FOR UPDATE;
 
@@ -90,7 +90,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `check_question_subtype` (IN `p_sq_i
     IF p_subtype = 'M' THEN
 
         SELECT sq_id INTO v_conflict_id
-        FROM `CredentialSecurityQuestion`
+        FROM `credentialsecurityquestion`
         WHERE sq_id = p_sq_id
         LIMIT 1
         FOR UPDATE;
@@ -98,7 +98,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `check_question_subtype` (IN `p_sq_i
     ELSEIF p_subtype = 'C' THEN
 
         SELECT sq_id INTO v_conflict_id
-        FROM `MasterSecurityQuestion`
+        FROM `mastersecurityquestion`
         WHERE sq_id = p_sq_id
         LIMIT 1
         FOR UPDATE;
@@ -115,7 +115,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `check_question_subtype` (IN `p_sq_i
     END IF;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `delete_credential` (IN `p_user_id` INT, IN `p_cred_id` INT)   BEGIN
+CREATE PROCEDURE `delete_credential` (IN `p_user_id` INT, IN `p_cred_id` INT)   BEGIN
     DECLARE v_username_id INT DEFAULT NULL;
     DECLARE v_sq_id INT;
 
@@ -129,7 +129,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `delete_credential` (IN `p_user_id` 
 
     -- Check ownership and lock the credential during deletion.
     SELECT username_id INTO v_username_id
-    FROM `Credential`
+    FROM `credential`
     WHERE cred_id = p_cred_id
       AND user_id = p_user_id
     FOR UPDATE;
@@ -140,43 +140,43 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `delete_credential` (IN `p_user_id` 
                 'Credential not found or not owned by this user';
     END IF;
 
-    DELETE FROM `PasswordHistory`
+    DELETE FROM `passwordhistory`
     WHERE cred_id = p_cred_id;
 
     -- Remove each credential-question link.
     SELECT MIN(sq_id) INTO v_sq_id
-    FROM `CredentialSecurityQuestion`
+    FROM `credentialsecurityquestion`
     WHERE cred_id = p_cred_id;
 
     WHILE v_sq_id IS NOT NULL DO
-        DELETE FROM `CredentialSecurityQuestion`
+        DELETE FROM `credentialsecurityquestion`
         WHERE cred_id = p_cred_id
           AND sq_id = v_sq_id;
 
         -- Remove the parent question only if nobody still uses it.
-        DELETE FROM `SecurityQuestion`
+        DELETE FROM `securityquestion`
         WHERE sq_id = v_sq_id
           AND NOT EXISTS (
               SELECT 1
-              FROM `MasterSecurityQuestion`
+              FROM `mastersecurityquestion`
               WHERE sq_id = v_sq_id
           )
           AND NOT EXISTS (
               SELECT 1
-              FROM `CredentialSecurityQuestion`
+              FROM `credentialsecurityquestion`
               WHERE sq_id = v_sq_id
           );
 
         SELECT MIN(sq_id) INTO v_sq_id
-        FROM `CredentialSecurityQuestion`
+        FROM `credentialsecurityquestion`
         WHERE cred_id = p_cred_id;
     END WHILE;
 
-    DELETE FROM `Credential`
+    DELETE FROM `credential`
     WHERE cred_id = p_cred_id
       AND user_id = p_user_id;
 
-    DELETE FROM `Username`
+    DELETE FROM `username`
     WHERE username_id = v_username_id;
 
     COMMIT;
@@ -184,7 +184,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `delete_credential` (IN `p_user_id` 
     SELECT p_cred_id AS deleted_cred_id;
 END$$
 
-CREATE DEFINER=`root`@`localhost` PROCEDURE `register_user` (IN `p_first_name` VARCHAR(100), IN `p_last_name` VARCHAR(100), IN `p_username` VARCHAR(100), IN `p_master_password_hash` VARCHAR(255), IN `p_email` VARCHAR(255), IN `p_question` VARCHAR(255), IN `p_answer_hash` VARCHAR(255))   BEGIN
+CREATE PROCEDURE `register_user` (IN `p_first_name` VARCHAR(100), IN `p_last_name` VARCHAR(100), IN `p_username` VARCHAR(100), IN `p_master_password_hash` VARCHAR(255), IN `p_email` VARCHAR(255), IN `p_question` VARCHAR(255), IN `p_answer_hash` VARCHAR(255))   BEGIN
     DECLARE v_user_id INT;
     DECLARE v_sq_id INT;
 
@@ -196,7 +196,7 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `register_user` (IN `p_first_name` V
 
     START TRANSACTION;
 
-    INSERT INTO `User` (
+    INSERT INTO `user` (
         first_name,
         last_name,
         username,
@@ -213,12 +213,12 @@ CREATE DEFINER=`root`@`localhost` PROCEDURE `register_user` (IN `p_first_name` V
 
     SET v_user_id = LAST_INSERT_ID();
 
-    INSERT INTO `SecurityQuestion` (question)
+    INSERT INTO `securityquestion` (question)
     VALUES (p_question);
 
     SET v_sq_id = LAST_INSERT_ID();
 
-    INSERT INTO `MasterSecurityQuestion` (
+    INSERT INTO `mastersecurityquestion` (
         sq_id,
         user_id,
         answer_hash
@@ -450,7 +450,7 @@ INSERT INTO `credential` (`cred_id`, `user_id`, `site_id`, `username_id`, `date_
 DELIMITER $$
 CREATE TRIGGER `trg_password_history` BEFORE UPDATE ON `credential` FOR EACH ROW BEGIN
     IF BINARY OLD.encrypted_password <> BINARY NEW.encrypted_password THEN
-        INSERT INTO `PasswordHistory` (
+        INSERT INTO `passwordhistory` (
             cred_id,
             date_changed,
             old_encrypted_password

@@ -38,7 +38,7 @@
  *                               POST /account/login-history         DBFunctionality.getLoginHistory()
  *                               GET  /credentials/history           DBFunctionality.getPasswordHistory()
  *                               POST /credentials/export            DBFunctionality.exportCredentials()
- *                               POST /credentials {importData}      DBFunctionality.importCredentials()
+ *                               POST /credentials/import {importData} DBFunctionality.importCredentials()
  *
  * ── How to implement ──────────────────────────────────────────────────────
  * Each function should either:
@@ -213,9 +213,10 @@ const DBFunctionality = {
    *   -> {success, old_password_hash, new_password_hash, reset_token}
    *
    * @param {Object} input
-   * @param {string} input.resetToken
+   * @param {string} input.resetToken token returned by verifySecurityAnswers
    * @param {string} input.newPassword
-   * @returns {Promise<DbResult & {old_password_hash?: string, new_password_hash?: string}>}
+   * @returns {Promise<DbResult & {old_password_hash?: string, new_password_hash?: string, reset_token?: string}>}
+   * @note confirmPasswordReset must use the reset_token returned here, not the original resetToken.
    */
   async preparePasswordReset({ resetToken, newPassword }) {
     throw dbNotImplemented('preparePasswordReset');
@@ -231,7 +232,7 @@ const DBFunctionality = {
    *   -> {success}
    *
    * @param {Object} input
-   * @param {string} input.resetToken
+   * @param {string} input.resetToken token returned by preparePasswordReset
    * @returns {Promise<DbResult>}
    */
   async confirmPasswordReset({ resetToken }) {
@@ -299,7 +300,7 @@ const DBFunctionality = {
    * @param {Object} input
    * @param {number} input.userId
    * @param {number} [input.limit=10]  the options page shows 10
-   * @returns {Promise<DbResult & {history?: Array<{user_id:number, login_time:string, success:number}>}>}
+   * @returns {Promise<DbResult & {history?: Array<{user_id:number, login_time:string, success:boolean}>}>}
    */
   async getLoginHistory({ userId, limit }) {
     throw dbNotImplemented('getLoginHistory');
@@ -321,18 +322,20 @@ const DBFunctionality = {
   },
 
   /**
-   * Update the account email.
+   * Update account information.
    *
-   * SQL      : UPDATE user SET email = ? WHERE user_id = ?
+   * SQL      : UPDATE user SET email = ?, first_name = ?, last_name = ? WHERE user_id = ?
    * UI       : options/options.js · handleAccountUpdate()  (replaces PUT /account)
    * Tables   : user
    *
    * @param {Object} input
    * @param {number} input.userId
    * @param {string} input.email
+   * @param {string} input.first_name
+   * @param {string} input.last_name
    * @returns {Promise<DbResult>}
    */
-  async updateAccount({ userId, email }) {
+  async updateAccount({ userId, email, first_name, last_name }) {
     throw dbNotImplemented('updateAccount');
   },
 
@@ -644,9 +647,9 @@ const DBFunctionality = {
    * @returns {Promise<DbResult & {exportData?: {
    *   app: string, exported_at: string,
    *   user: {username: string, email: string},
-   *   credentials: Array<{site_name: string, url: string, category: string,
-   *     username: string, email: string, password: string, notes: string,
-   *     date_added: string}>
+   *   credentials: Array<{site_name: string, url: string, category_name: string,
+   *     username: string, email: string, encrypted_password: string, notes: string,
+   *     created_at: string, updated_at: string, last_accessed: string}>
    * }}>}
    */
   async exportCredentials({ userId }) {
@@ -657,13 +660,14 @@ const DBFunctionality = {
    * Import credentials — call addCredential() for every item (query #12).
    *
    * SQL      : query #12 — CALL add_credential(...) per imported row
-   * UI       : options/options.js · handleImport()  (replaces POST /credentials {importData})
+   * UI       : options/options.js · handleImport()  (replaces POST /credentials/import {importData})
    * Tables   : credential, site, username, category
    *
    * @param {Object} input
    * @param {number} input.userId
    * @param {Array<{site_name:string, username:string, email?:string,
-   *   password:string, category?:string, notes?:string}>} input.importData
+   *   encrypted_password:string, site_url?:string, url?:string,
+   *   category?:string, category_name?:string, notes?:string}>} input.importData
    * @returns {Promise<DbResult & {importedCount?: number}>}
    */
   async importCredentials({ userId, importData }) {

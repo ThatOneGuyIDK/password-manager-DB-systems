@@ -1,5 +1,7 @@
 plugins {
     id 'java'
+    id 'org.springframework.boot' version '3.4.3'
+    id 'io.spring.dependency-management' version '1.1.7'
 }
 
 repositories {
@@ -7,7 +9,10 @@ repositories {
 }
 
 dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'com.mysql:mysql-connector-j:8.4.0'
+    implementation 'org.mindrot:jbcrypt:0.4'
+    implementation 'com.google.cloud.sql:mysql-socket-factory-connector-j-8:1.21.0'
 }
 
 java {
@@ -19,8 +24,7 @@ java {
 sourceSets {
     main {
         java {
-            srcDirs = ['.']
-            include 'api/**/*.java'
+            srcDirs = ['api']
         }
     }
 }
