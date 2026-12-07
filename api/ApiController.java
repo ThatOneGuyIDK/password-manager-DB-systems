@@ -4,6 +4,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -396,15 +398,45 @@ public class ApiController {
         return call(db -> db.getPasswordHistory(user.get().userId(), credId));
     }
 
+    /** Validate a stateless session token against the user's current password hash. 
+     * AI assisted token function
+    */
+    public Map<String, Object> validateSessionToken(String sessionToken) {
+        if (sessionToken == null || sessionToken.isBlank()) return failure("Session token is invalid");
+        try {
+            TokenService tokens = TokenService.fromEnvironment();
+            long userId = tokens.readUserId(sessionToken).orElse(-1L);
+            if (userId <= 0) return failure("Session token is invalid");
+            try (Connection connection = DBConnection.open();
+                 PreparedStatement ps = connection.prepareStatement(
+                         "SELECT user_id, username, master_password_hash FROM `user` WHERE user_id=?")) {
+                ps.setLong(1, userId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return failure("Session token is invalid");
+                    String currentHash = rs.getString("master_password_hash");
+                    TokenService.TokenData data = tokens.validateSession(sessionToken, currentHash).orElse(null);
+                    if (data == null || data.userId() != userId) return failure("Session token is invalid");
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("success", true);
+                    out.put("user_id", userId);
+                    out.put("username", rs.getString("username"));
+                    out.put("expires_at", data.expiresAt().toString());
+                    return out;
+                }
+            }
+        } catch (Exception e) {
+            return failure("Session token is invalid");
+        }
+    }
+
     private Optional<AuthenticatedUser> authenticatedUser(HttpServletRequest request) {
         String authorization = request.getHeader("Authorization");
         if (authorization == null || !authorization.startsWith("Bearer ")) return Optional.empty();
         String token = authorization.substring("Bearer ".length()).trim();
         if (token.isBlank()) return Optional.empty();
 
-        try (Connection connection = DBConnection.open()) {
-            DBFunctionality db = new DBFunctionality(connection);
-            Map<String, Object> result = db.validateSessionToken(token);
+        try {
+            Map<String, Object> result = validateSessionToken(token);
             if (!Boolean.TRUE.equals(result.get("success"))) return Optional.empty();
             long userId = longValue(result.get("user_id"), 0L);
             if (userId <= 0) return Optional.empty();

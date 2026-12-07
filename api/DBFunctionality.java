@@ -967,27 +967,4 @@ public class DBFunctionality {
         }
     }
 
-    /** Validate a stateless session token against the user's current password hash. */
-    public Map<String, Object> validateSessionToken(String sessionToken) {
-        if (sessionToken == null || sessionToken.isBlank()) return failure("Session token is invalid");
-        long userId = tokens.readUserId(sessionToken).orElse(-1L);
-        if (userId <= 0) return failure("Session token is invalid");
-        try (PreparedStatement ps = connection.prepareStatement(
-                "SELECT user_id, username, master_password_hash FROM `user` WHERE user_id=?")) {
-            ps.setLong(1, userId);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) return failure("Session token is invalid");
-                String currentHash = rs.getString("master_password_hash");
-                TokenService.TokenData data = tokens.validateSession(sessionToken, currentHash).orElse(null);
-                if (data == null || data.userId() != userId) return failure("Session token is invalid");
-                Map<String, Object> out = success();
-                out.put("user_id", userId);
-                out.put("username", rs.getString("username"));
-                out.put("expires_at", data.expiresAt().toString());
-                return out;
-            }
-        } catch (Exception e) {
-            return failure("Session token is invalid");
-        }
-    }
 }
