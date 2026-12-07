@@ -12,12 +12,25 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  // Apply the saved theme before rendering authentication controls.
+  applySavedTheme();
+
   // Check if user is already logged in
   checkAuthStatus();
 
   // Setup event listeners
   setupEventListeners();
 });
+
+/**
+ * Apply the saved light/dark preference to the login page.
+ */
+async function applySavedTheme() {
+  const saved = await SecureStorage.getTheme();
+  if (saved === 'light' || saved === 'dark') {
+    document.documentElement.setAttribute('data-theme', saved);
+  }
+}
 
 let vaultImportResolver = null;
 let backupContinueResolver = null;
@@ -298,12 +311,15 @@ function togglePasswordVisibility() {
   const passwordInput = document.getElementById('password');
   const toggleBtn = document.getElementById('toggle-password');
 
+  const eyeOpen = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const eyeOff = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3l18 18"/><path d="M10.6 10.6a3 3 0 0 0 4.2 4.2"/><path d="M9.9 4.2A10.5 10.5 0 0 1 22 12a13 13 0 0 0-4.2 5.3"/><path d="M6.1 6.1A13.6 13.6 0 0 0 2 12s3.5 7 10 7a10.5 10.5 0 0 0 4.1-.8"/></svg>';
+
   if (passwordInput.type === 'password') {
     passwordInput.type = 'text';
-    toggleBtn.textContent = '🙈';
+    toggleBtn.innerHTML = eyeOff;
   } else {
     passwordInput.type = 'password';
-    toggleBtn.textContent = '👁️';
+    toggleBtn.innerHTML = eyeOpen;
   }
 }
 

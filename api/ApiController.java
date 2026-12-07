@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+
 @RestController
 public class ApiController {
 
@@ -418,6 +419,8 @@ public class ApiController {
         try (Connection connection = DBConnection.open()) {
             return call.apply(new DBFunctionality(connection));
         } catch (Exception e) {
+            System.err.println("API database operation failed: " + e);
+            e.printStackTrace(System.err);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("success", false);
             out.put("error", "Database operation failed");

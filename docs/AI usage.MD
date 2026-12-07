@@ -3,6 +3,9 @@ AI citations:
 Models: Qwen3.6-27B (local)
         
 
+All DB connection was hand written by group members in DBConnectio.java, DBFunctionality.java, and DBConnection.java
+    AI helped with function headers to be called by controller set up for UI and application functionality but all direct DB connection is handwritten based on examples in class.
+
 
 Usage in this project: 
     We used AI for implementation of the UI pages and inital repository structure based on the UI and implentation mapped out in our proposal and milestone1 documentation.

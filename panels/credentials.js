@@ -9,6 +9,7 @@ let allCredentials = [];
 let allSites = [];
 let currentCredential = null;
 let currentCredentialQuestions = [];
+let currentCategories = [];
 let currentTab = 'all';
 let currentCategoryFilter = '';
 let masterKey = null;
@@ -89,6 +90,8 @@ async function initializePanel() {
   await loadCategories();
   await loadSites();
   await loadCredentials();
+  // Show the already-loaded vault immediately; no tab switch is required.
+  switchTab(currentTab);
 }
 
 // ==================== Event Listeners ====================
@@ -118,9 +121,7 @@ function setupEventListeners() {
 
   // Theme toggle
   document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
-  document.getElementById('settings-btn').addEventListener('click', () => {
-    chrome.runtime.openOptionsPage();
-  });
+  document.getElementById('settings-btn').addEventListener('click', openSettingsSidebar);
 
   // Refresh and logout
   document.getElementById('refresh-btn').addEventListener('click', handleRefresh);
@@ -132,6 +133,7 @@ function setupEventListeners() {
 
   // Password generator
   document.getElementById('generate-password-btn').addEventListener('click', handleGeneratePassword);
+  document.getElementById('toggle-add-password').addEventListener('click', toggleAddPasswordVisibility);
   document.getElementById('password-input').addEventListener('input', updatePasswordStrength);
 
   // Modal close
@@ -149,12 +151,11 @@ function setupEventListeners() {
   document.getElementById('delete-credential-btn').addEventListener('click', handleDeleteCredential);
   document.getElementById('fill-credential-btn').addEventListener('click', handleAutoFill);
 
-  // Copy buttons in modal
-  document.querySelectorAll('.copy-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const targetId = btn.dataset.target;
-      copyToClipboard(targetId);
-    });
+  // Copy buttons, including dynamically rendered security answers.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.copy-btn');
+    if (!btn) return;
+    copyToClipboard(btn.dataset.target);
   });
 
   // Close modal on overlay click
@@ -173,7 +174,9 @@ function setupEventListeners() {
   });
 
   // Credential security question — check an answer in the detail modal
-  document.getElementById('check-security-answer-btn').addEventListener('click', checkSecurityAnswer);
+
+  // Allow several credential security questions, one answer per question.
+  document.getElementById('add-security-question-btn').addEventListener('click', addCredentialSecurityQuestionRow);
 
   // Empty state add button
   const emptyAddBtn = document.getElementById('add-credential-btn-empty');
@@ -272,6 +275,124 @@ async function decryptNotes(value, key) {
   return typeof value === 'string' ? value : '';
 }
 
+function categoryIconSvg(categoryName) {
+  const name = String(categoryName || '').toLowerCase();
+  const common = 'aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"';
+  const paths = {
+    email: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+    finance: '<path d="M3 10h18M5 10v9h14v-9M9 19v-5h6v5M3 10l9-6 9 6"/>',
+    shopping: '<path d="M6 8h12l-1 13H7L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+    education: '<path d="m3 8 9-5 9 5-9 5-9-5Z"/><path d="M7 10v5c3 3 7 3 10 0v-5M21 8v6"/>',
+    entertainment: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3V9Z"/>',
+    social: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2"/><path d="M3 20c0-3 2.7-5 6-5s6 2 6 5M14 15c2.7.3 5 2 5 5"/>',
+    work: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12h18"/>',
+    utilities: '<path d="M14.7 6.3a4 4 0 0 0-5-5L12 3.6 9.6 6 7.3 3.7a4 4 0 0 0 5 5L4 17a2.1 2.1 0 0 0 3 3l7.3-7.3a4 4 0 0 0 5-5L17 8.4 14.6 6l2.3-2.3a4 4 0 0 0-2.2 2.6Z"/>'
+  };
+  let key = 'finance';
+  if (name.includes('email') || name.includes('mail')) key = 'email';
+  else if (name.includes('shopping')) key = 'shopping';
+  else if (name.includes('education')) key = 'education';
+  else if (name.includes('entertainment')) key = 'entertainment';
+  else if (name.includes('social')) key = 'social';
+  else if (name.includes('work')) key = 'work';
+  else if (name.includes('utilit')) key = 'utilities';
+  else if (name.includes('finance')) key = 'finance';
+  else key = 'work';
+  return `<svg ${common}>${paths[key]}</svg>`;
+}
+
+function renderCategoryDropdown(input, currentValue = '') {
+  const wrapper = document.querySelector(`.category-dropdown[data-for="${input.id}"]`);
+  if (!wrapper) return;
+  wrapper.replaceChildren();
+
+  // Keep a native select for form compatibility, while rendering accessible icons.
+  input.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = 'Select type';
+  input.appendChild(placeholder);
+  currentCategories.forEach(cat => {
+    const option = document.createElement('option');
+    option.value = cat.category_name;
+    option.textContent = cat.category_name;
+    input.appendChild(option);
+  });
+  if (currentValue && currentCategories.some(cat => cat.category_name === currentValue)) input.value = currentValue;
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'category-dropdown-toggle';
+  button.setAttribute('aria-haspopup', 'listbox');
+  button.setAttribute('aria-expanded', 'false');
+
+  const icon = document.createElement('span');
+  icon.className = 'category-icon';
+  icon.innerHTML = categoryIconSvg(currentValue);
+  button.appendChild(icon);
+
+  const label = document.createElement('span');
+  label.className = 'category-dropdown-label';
+  label.textContent = currentValue || 'Select type';
+  button.appendChild(label);
+
+  const chevron = document.createElement('span');
+  chevron.className = 'category-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+  button.appendChild(chevron);
+  wrapper.appendChild(button);
+
+  const list = document.createElement('ul');
+  list.className = 'category-dropdown-list';
+  list.setAttribute('role', 'listbox');
+  list.hidden = true;
+
+  const options = [{ category_id: '', category_name: 'Select type' }, ...currentCategories];
+  options.forEach(cat => {
+    const item = document.createElement('li');
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', String(cat.category_name === currentValue || (!currentValue && !cat.category_name)));
+
+    const optionButton = document.createElement('button');
+    optionButton.type = 'button';
+    optionButton.className = 'category-option';
+    optionButton.dataset.value = cat.category_name || '';
+
+    const optionIcon = document.createElement('span');
+    optionIcon.className = 'category-icon';
+    optionIcon.innerHTML = categoryIconSvg(cat.category_name);
+    optionButton.appendChild(optionIcon);
+
+    const optionLabel = document.createElement('span');
+    optionLabel.textContent = cat.category_name || 'Select type';
+    optionButton.appendChild(optionLabel);
+
+    optionButton.addEventListener('click', () => {
+      setCategoryValue(input.id, optionButton.dataset.value || '');
+      list.hidden = true;
+      button.setAttribute('aria-expanded', 'false');
+    });
+    item.appendChild(optionButton);
+    list.appendChild(item);
+  });
+  wrapper.appendChild(list);
+
+  button.addEventListener('click', () => {
+    const opening = list.hidden;
+    document.querySelectorAll('.category-dropdown-list').forEach(other => { other.hidden = true; });
+    list.hidden = !opening;
+    button.setAttribute('aria-expanded', String(opening));
+  });
+}
+
+function setCategoryValue(inputId, value) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  input.value = value;
+  renderCategoryDropdown(input, value);
+}
+
 async function loadCategories() {
   try {
     const response = await fetch(
@@ -291,17 +412,24 @@ async function loadCategories() {
         const chip = document.createElement('button');
         chip.className = 'filter-chip';
         chip.dataset.category = cat.category_name;
-        chip.textContent = cat.category_name;
+        const chipIcon = document.createElement('span');
+        chipIcon.className = 'category-icon';
+        chipIcon.innerHTML = categoryIconSvg(cat.category_name);
+        const chipLabel = document.createElement('span');
+        chipLabel.textContent = cat.category_name;
+        chip.append(chipIcon, chipLabel);
         container.appendChild(chip);
       });
 
-      // Also populate the select in the add form
-      const select = document.getElementById('category-select');
-      data.categories.forEach(cat => {
-        const option = document.createElement('option');
-        option.value = cat.category_name;
-        option.textContent = cat.category_name;
-        select.appendChild(option);
+      // Populate both category dropdowns; category is not free text.
+      currentCategories = data.categories.slice();
+      const categoryInputs = [
+        document.getElementById('category-select'),
+        document.getElementById('edit-category')
+      ].filter(Boolean);
+      categoryInputs.forEach(input => {
+        const currentValue = input.value || '';
+        renderCategoryDropdown(input, currentValue);
       });
     }
   } catch (error) {
@@ -355,7 +483,6 @@ function handleSiteSelectionChange() {
   const nameGroup = document.getElementById('new-site-name-group');
   const nameInput = document.getElementById('new-site-name-input');
   const urlInput = document.getElementById('site-url-input');
-  const categorySelect = document.getElementById('category-select');
   const isNew = select.value === '__new__';
 
   nameGroup.classList.toggle('hidden', !isNew);
@@ -376,7 +503,7 @@ function handleSiteSelectionChange() {
 
   // Keep the credential type in sync with the site's category (table-driven)
   if (site && site.category_name) {
-    categorySelect.value = site.category_name;
+    setCategoryValue('category-select', site.category_name);
   }
 }
 
@@ -410,14 +537,17 @@ function renderCredentialList() {
   }
 
   if (filtered.length === 0) {
+    const isFavorites = currentTab === 'favorites';
     container.innerHTML = `
       <div class="empty-state">
-        <div class="empty-state-icon">🔑</div>
-        <p class="empty-state-text">No credentials found</p>
-        <button class="btn btn-primary mt-2" id="add-first-credential-btn" type="button">Add your first credential</button>
+        <div class="empty-state-icon"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></div>
+        <p class="empty-state-text">${isFavorites ? 'No favorites' : 'No credentials found'}</p>
+        ${isFavorites ? '' : '<button class="btn btn-primary mt-2" id="add-first-credential-btn" type="button">Add your first credential</button>'}
       </div>
     `;
-    document.getElementById('add-first-credential-btn').addEventListener('click', () => switchTab('add'));
+    if (!isFavorites) {
+      document.getElementById('add-first-credential-btn').addEventListener('click', () => switchTab('add'));
+    }
     return;
   }
 
@@ -438,7 +568,7 @@ function createCredentialCard(cred) {
 
   const icon = document.createElement('div');
   icon.className = 'credential-card-icon';
-  icon.textContent = getSiteIcon(cred.site_name);
+  icon.innerHTML = SITE_ICON_SVG;
 
   const info = document.createElement('div');
   info.className = 'credential-card-info';
@@ -463,12 +593,12 @@ function createCredentialCard(cred) {
 
   const favoriteBtn = document.createElement('button');
   favoriteBtn.className = `credential-card-favorite ${cred.is_favorite ? 'active' : ''}`;
-  favoriteBtn.textContent = cred.is_favorite ? '★' : '☆';
+  favoriteBtn.innerHTML = favoriteSvg(cred.is_favorite);
   favoriteBtn.title = cred.is_favorite ? 'Remove from favorites' : 'Add to favorites';
   favoriteBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
     cred.is_favorite = await SecureStorage.toggleFavorite(cred.credential_id);
-    favoriteBtn.textContent = cred.is_favorite ? '★' : '☆';
+    favoriteBtn.innerHTML = favoriteSvg(cred.is_favorite);
     favoriteBtn.classList.toggle('active', cred.is_favorite);
   });
 
@@ -481,20 +611,15 @@ function createCredentialCard(cred) {
   return card;
 }
 
-function getSiteIcon(siteName) {
-  const name = (siteName || '').toLowerCase();
-  if (name.includes('gmail') || name.includes('mail')) return '📧';
-  if (name.includes('google')) return '🔍';
-  if (name.includes('github')) return '🐙';
-  if (name.includes('twitter') || name.includes('x.com')) return '🐦';
-  if (name.includes('facebook')) return '📘';
-  if (name.includes('amazon')) return '📦';
-  if (name.includes('netflix')) return '🎬';
-  if (name.includes('spotify')) return '🎵';
-  if (name.includes('youtube')) return '📺';
-  if (name.includes('linkedin')) return '💼';
-  if (name.includes('reddit')) return '👽';
-  return '🌐';
+const SITE_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+const COPY_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const EYE_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_ICON_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3l18 18"/><path d="M10.6 10.6a3 3 0 0 0 4.2 4.2"/><path d="M9.9 4.2A10.5 10.5 0 0 1 22 12a13 13 0 0 0-4.2 5.3"/><path d="M6.1 6.1A13.6 13.6 0 0 0 2 12s3.5 7 10 7a10.5 10.5 0 0 0 4.1-.8"/></svg>';
+const THEME_LIGHT_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+const THEME_DARK_SVG = '<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>';
+
+function favoriteSvg(active) {
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="${active ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>`;
 }
 
 // ==================== Credential Detail Modal ====================
@@ -513,14 +638,9 @@ async function showCredentialDetail(cred) {
   document.getElementById('modal-category').textContent = cred.category_name || 'None';
   document.getElementById('modal-notes').textContent = cred.decryptedNotes || 'No notes';
   document.getElementById('modal-updated').textContent = new Date(cred.updated_at || cred.created_at).toLocaleString();
+  // Credential security questions are rendered separately from master questions.
 
-  // Credential security question (separate from the master question)
-  document.getElementById('modal-security-question').textContent = 'Loading…';
-  document.getElementById('modal-security-check-row').classList.add('hidden');
-  document.getElementById('modal-security-check-result').textContent = '';
-  document.getElementById('modal-security-answer-input').value = '';
-
-  document.getElementById('toggle-modal-password').textContent = '👁️';
+  document.getElementById('toggle-modal-password').innerHTML = EYE_ICON_SVG;
 
   document.getElementById('credential-modal').classList.remove('hidden');
 
@@ -532,8 +652,11 @@ async function showCredentialDetail(cred) {
  * (query #10 — credentialsecurityquestion ⋈ securityquestion)
  */
 async function loadCredentialSecurityQuestions(cred) {
-  const questionEl = document.getElementById('modal-security-question');
-  const checkRow = document.getElementById('modal-security-check-row');
+  const container = document.getElementById('modal-security-questions');
+  const empty = document.createElement('p');
+  empty.className = 'empty-state-text';
+  empty.textContent = 'Loading...';
+  container.replaceChildren(empty);
 
   try {
     const response = await fetch(
@@ -546,58 +669,77 @@ async function loadCredentialSecurityQuestions(cred) {
     );
 
     const data = await response.json();
+    const questions = data.success && Array.isArray(data.questions) ? data.questions : [];
+    currentCredentialQuestions = questions;
 
-    if (data.success && data.questions && data.questions.length > 0) {
-      currentCredentialQuestions = data.questions;
-      questionEl.textContent = data.questions.map(q => q.question).join(' / ');
-      checkRow.classList.remove('hidden');
-    } else {
-      questionEl.textContent = 'None';
-      checkRow.classList.add('hidden');
+    if (questions.length === 0) {
+      empty.textContent = 'None';
+      container.replaceChildren(empty);
+      return;
     }
+
+    const rows = await Promise.all(questions.map(async (question, index) => {
+      let answer = '';
+      try {
+        answer = await CryptoUtils.decryptValue(question.answer_encrypted || question.answerEncrypted, masterKey);
+      } catch {
+        answer = 'Unable to decrypt answer';
+      }
+
+      const row = document.createElement('div');
+      row.className = 'credential-security-question';
+
+      const questionEl = document.createElement('span');
+      questionEl.className = 'detail-label';
+      questionEl.textContent = question.question || 'Security question';
+      row.appendChild(questionEl);
+
+      const answerWrap = document.createElement('div');
+      answerWrap.className = 'security-answer-row';
+
+      const answerEl = document.createElement('span');
+      answerEl.className = 'detail-value security-answer';
+      answerEl.id = `modal-security-answer-${index}`;
+      answerEl.textContent = '••••••••';
+      answerEl.dataset.secret = answer;
+      answerWrap.appendChild(answerEl);
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'toggle-password-btn';
+      toggleBtn.title = 'Show answer';
+      toggleBtn.setAttribute('aria-label', 'Show answer');
+      toggleBtn.innerHTML = EYE_ICON_SVG;
+      toggleBtn.addEventListener('click', () => {
+        const showing = answerEl.textContent !== '••••••••';
+        answerEl.textContent = showing ? '••••••••' : answer;
+        toggleBtn.innerHTML = showing ? EYE_ICON_SVG : EYE_OFF_ICON_SVG;
+        toggleBtn.title = showing ? 'Show answer' : 'Hide answer';
+        toggleBtn.setAttribute('aria-label', showing ? 'Show answer' : 'Hide answer');
+      });
+      answerWrap.appendChild(toggleBtn);
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'copy-btn';
+      copyBtn.title = 'Copy answer';
+      copyBtn.setAttribute('aria-label', 'Copy answer');
+      copyBtn.dataset.target = answerEl.id;
+      copyBtn.innerHTML = COPY_ICON_SVG;
+      answerWrap.appendChild(copyBtn);
+
+      row.appendChild(answerWrap);
+      return row;
+    }));
+
+    container.replaceChildren(...rows);
   } catch (error) {
     console.error('Failed to load credential security questions:', error);
-    questionEl.textContent = 'Unavailable';
-    checkRow.classList.add('hidden');
+    empty.textContent = 'Unavailable';
+    container.replaceChildren(empty);
   }
 }
 
-/**
- * Check a typed answer against the credential's encrypted security answer(s)
- */
-async function checkSecurityAnswer() {
-  const input = document.getElementById('modal-security-answer-input');
-  const resultEl = document.getElementById('modal-security-check-result');
-  const answer = input.value.trim();
-
-  if (!answer) {
-    showToast('Enter an answer to check', 'error');
-    return;
-  }
-  if (!currentCredentialQuestions.length) {
-    showToast('No security question saved for this credential', 'error');
-    return;
-  }
-
-  resultEl.textContent = 'Checking…';
-  resultEl.className = 'text-muted';
-
-  let matched = false;
-  for (const question of currentCredentialQuestions) {
-    try {
-      const stored = await CryptoUtils.decryptValue(question.answer_encrypted, masterKey);
-      if (String(stored).trim().toLowerCase() === answer.toLowerCase()) {
-        matched = true;
-        break;
-      }
-    } catch (error) {
-      // answer not decryptable with this key — try the next one
-    }
-  }
-
-  resultEl.textContent = matched ? '✅ Correct' : '❌ Not quite';
-  resultEl.className = matched ? 'text-success' : 'text-error';
-}
 
 function closeModal() {
   document.getElementById('credential-modal').classList.add('hidden');
@@ -614,10 +756,10 @@ function togglePasswordVisibility() {
 
   if (passwordVisible) {
     passwordEl.textContent = passwordEl.dataset.password;
-    btn.textContent = '🙈';
+    btn.innerHTML = EYE_OFF_ICON_SVG;
   } else {
     passwordEl.textContent = '••••••••';
-    btn.textContent = '👁️';
+    btn.innerHTML = EYE_ICON_SVG;
   }
 }
 
@@ -637,8 +779,7 @@ async function handleAddCredential(e) {
   const password = document.getElementById('password-input').value;
   const category = document.getElementById('category-select').value;
   const notes = document.getElementById('notes-input').value.trim();
-  const securityQuestion = document.getElementById('cred-security-question').value.trim();
-  const securityAnswer = document.getElementById('cred-security-answer').value.trim();
+  const securityQuestions = collectCredentialSecurityQuestions();
 
   if (!siteName || !username || !password || !category) {
     showToast('Please fill in all required fields', 'error');
@@ -652,7 +793,7 @@ async function handleAddCredential(e) {
 
   // The credential security question is optional — but if one half is filled
   // in, both halves are required (question + answer go together).
-  if ((securityQuestion && !securityAnswer) || (!securityQuestion && securityAnswer)) {
+  if (securityQuestions.some(q => !q.question || !q.answer)) {
     showToast('Fill in both the security question and answer, or leave both empty', 'error');
     return;
   }
@@ -662,8 +803,8 @@ async function handleAddCredential(e) {
     const encryptedNotes = notes
       ? JSON.stringify(await CryptoUtils.encrypt(notes, masterKey))
       : '';
-    const encryptedAnswer = (securityQuestion && securityAnswer)
-      ? JSON.stringify(await CryptoUtils.encrypt(securityAnswer, masterKey))
+    const encryptedAnswer = securityQuestions.length > 0
+      ? JSON.stringify(await CryptoUtils.encrypt(securityQuestions[0].answer, masterKey))
       : null;
 
     const response = await fetch(
@@ -679,7 +820,7 @@ async function handleAddCredential(e) {
           encrypted_password: JSON.stringify(encryptedPassword),
           category: category,
           notes: encryptedNotes,
-          security_question: securityQuestion || null,
+          security_question: securityQuestions.length > 0 ? securityQuestions[0].question : null,
           encrypted_answer: encryptedAnswer
         })
       }
@@ -688,8 +829,30 @@ async function handleAddCredential(e) {
     const data = await response.json();
 
     if (data.success) {
+      const credentialId = data.credential_id || data.cred_id;
+      for (const extra of securityQuestions.slice(1)) {
+        const encryptedExtraAnswer = JSON.stringify(await CryptoUtils.encrypt(extra.answer, masterKey));
+        const questionResponse = await fetch(
+          `${API_CONFIG.BASE_URL}/credentials/questions/add`,
+          {
+            method: 'POST',
+            headers: await SecureStorage.authHeaders(),
+            body: JSON.stringify({
+              credential_id: credentialId,
+              question: extra.question,
+              encrypted_answer: encryptedExtraAnswer
+            })
+          }
+        );
+        const questionResult = await questionResponse.json();
+        if (!questionResult.success) throw new Error(questionResult.error || 'Could not add security question');
+      }
+
       showToast('Credential added successfully', 'success');
       document.getElementById('credential-form').reset();
+      document.getElementById('extra-security-questions').replaceChildren();
+      document.getElementById('password-input').type = 'password';
+      document.getElementById('toggle-add-password').innerHTML = EYE_ICON_SVG;
       document.getElementById('password-strength').style.display = 'none';
       document.getElementById('new-site-name-group').classList.add('hidden');
       document.getElementById('site-url-input').required = false;
@@ -716,6 +879,16 @@ function handleGeneratePassword() {
 
   document.getElementById('password-input').value = password;
   updatePasswordStrength({ target: { value: password } });
+}
+
+function toggleAddPasswordVisibility() {
+  const input = document.getElementById('password-input');
+  const btn = document.getElementById('toggle-add-password');
+  const showing = input.type === 'text';
+  input.type = showing ? 'password' : 'text';
+  btn.innerHTML = showing ? EYE_ICON_SVG : EYE_OFF_ICON_SVG;
+  btn.title = showing ? 'Show password' : 'Hide password';
+  btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
 }
 
 function updatePasswordStrength(e) {
@@ -746,8 +919,9 @@ function handleEditCredential() {
   if (!currentCredential) return;
 
   document.getElementById('edit-site-name').value = currentCredential.site_name || '';
-  document.getElementById('edit-category').value = currentCredential.category_name || '';
+  setCategoryValue('edit-category', currentCredential.category_name || '');
   document.getElementById('edit-username').value = currentCredential.username || '';
+  document.getElementById('edit-email').value = currentCredential.email || '';
   document.getElementById('edit-password').value = currentCredential.decryptedPassword === '••••••••'
     ? ''
     : (currentCredential.decryptedPassword || '');
@@ -770,6 +944,7 @@ async function saveEditCredential(e) {
     site_name: document.getElementById('edit-site-name').value.trim(),
     category: document.getElementById('edit-category').value.trim(),
     username: document.getElementById('edit-username').value.trim(),
+    email: document.getElementById('edit-email').value.trim(),
     password: passwordToSave,
     notes: document.getElementById('edit-notes').value
   });
@@ -895,7 +1070,7 @@ async function copyToClipboard(elementId) {
     return;
   }
 
-  let text = el.dataset.password || el.textContent;
+  let text = el.dataset.secret || el.dataset.password || el.textContent;
 
   try {
     await navigator.clipboard.writeText(text);
@@ -915,6 +1090,16 @@ async function handleLogout() {
   await SecureStorage.clearSession();
   chrome.runtime.sendMessage({ type: 'LOGOUT' });
   window.location.href = 'login.html';
+}
+
+/**
+ * Open Settings inside the Chrome side panel instead of a separate page.
+ */
+async function openSettingsSidebar() {
+  await chrome.sidePanel.setOptions({
+    path: 'options/options.html',
+    enabled: true
+  });
 }
 
 // ==================== Theme Functions ====================
@@ -949,11 +1134,11 @@ function applyTheme(theme) {
 /**
  * Toggle between light and dark theme
  */
-function toggleTheme() {
+async function toggleTheme() {
   const newTheme = currentTheme === 'light' ? 'dark' : 'light';
   applyTheme(newTheme);
   updateThemeToggleIcon(newTheme);
-  SecureStorage.setTheme(newTheme);
+  await SecureStorage.setTheme(newTheme);
 }
 
 /**
@@ -962,7 +1147,7 @@ function toggleTheme() {
 function updateThemeToggleIcon(theme) {
   const btn = document.getElementById('theme-toggle');
   if (btn) {
-    btn.textContent = theme === 'light' ? '☀️' : '🌙';
+    btn.innerHTML = theme === 'light' ? THEME_DARK_SVG : THEME_LIGHT_SVG;
     btn.title = theme === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode';
   }
 }
@@ -979,4 +1164,53 @@ function showToast(message, type = 'info') {
     toast.style.transition = 'opacity 0.3s';
     setTimeout(() => toast.remove(), 300);
   }, 3000);
+}
+
+
+function addCredentialSecurityQuestionRow() {
+  const container = document.getElementById("extra-security-questions");
+  const row = document.createElement("div");
+  row.className = "credential-security-question-row";
+
+  const question = document.createElement("input");
+  question.type = "text";
+  question.className = "form-input cred-security-question-extra";
+  question.setAttribute("list", "security-question-options");
+  question.placeholder = "Choose or type a question";
+  question.setAttribute("aria-label", "Additional security question");
+  row.appendChild(question);
+
+  const answer = document.createElement("input");
+  answer.type = "text";
+  answer.className = "form-input cred-security-answer-extra";
+  answer.placeholder = "Answer for this question";
+  answer.setAttribute("aria-label", "Additional security answer");
+  row.appendChild(answer);
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "btn btn-secondary btn-sm";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => row.remove());
+  row.appendChild(remove);
+
+  container.appendChild(row);
+  question.focus();
+}
+
+
+
+function collectCredentialSecurityQuestions() {
+  const questions = [];
+  const firstQuestion = document.getElementById("cred-security-question").value.trim();
+  const firstAnswer = document.getElementById("cred-security-answer").value.trim();
+  if (firstQuestion || firstAnswer) questions.push({ question: firstQuestion, answer: firstAnswer });
+
+  document.querySelectorAll(".credential-security-question-row").forEach(row => {
+    const question = row.querySelector(".cred-security-question-extra").value.trim();
+    const answer = row.querySelector(".cred-security-answer-extra").value.trim();
+    if (question || answer) questions.push({ question, answer });
+  });
+
+  return questions;
 }

@@ -13,7 +13,7 @@ chrome.sidePanel.setOptions({ enabled: true });
 
 // On install, set up alarms and default state
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 });
 
 // ==================== Side Panel Open Handler ====================

@@ -16,7 +16,6 @@
     "<all_urls>"
   ],
   "action": {
-    "default_popup": "popup/popup.html",
     "default_title": "SecureVault Password Manager",
     "default_icon": {
       "16": "icons/lockIcon.png",
@@ -26,6 +25,9 @@
   },
   "side_panel": {
     "default_path": "panels/credentials.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
   },
   "background": {
     "service_worker": "background/background.js"

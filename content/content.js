@@ -71,9 +71,10 @@
    * Inject autofill button near the form
    */
   function injectAutofillButton(form) {
-    // Remove existing button if any
-    if (autofillButton) {
-      autofillButton.remove();
+    const existing = form.parentNode?.querySelector?.('.securevault-autofill-btn');
+    if (existing) {
+      autofillButton = existing;
+      return;
     }
 
     autofillButton = document.createElement('button');
@@ -109,6 +110,27 @@
     // Insert before the form
     form.parentNode.insertBefore(autofillButton, form);
   }
+
+  // ==================== Message Handling ====================
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type !== 'AUTO_FILL') return false;
+
+    (async () => {
+      try {
+        await autofillForm({
+          username: message.username || '',
+          password: message.password || '',
+          email: message.email || ''
+        });
+        sendResponse({ success: true });
+      } catch (error) {
+        sendResponse({ success: false, error: error.message });
+      }
+    })();
+
+    return true;
+  });
 
   /**
    * Handle autofill button click
@@ -213,7 +235,9 @@
    * Autofill a form with credential data
    */
   async function autofillForm(credential) {
-    const form = autofillButton?.nextElementSibling;
+    const form = autofillButton?.nextElementSibling?.tagName === 'FORM'
+      ? autofillButton.nextElementSibling
+      : document.querySelector('form');
     if (!form) return;
 
     const inputs = form.querySelectorAll('input');
@@ -266,9 +290,11 @@
     const observer = new MutationObserver((mutations) => {
       let shouldDetect = false;
       mutations.forEach(mutation => {
-        if (mutation.addedNodes.length > 0) {
-          shouldDetect = true;
-        }
+        if (mutation.target === autofillButton) return;
+        const added = Array.from(mutation.addedNodes);
+        const removed = Array.from(mutation.removedNodes);
+        if (added.some(node => node === autofillButton) || removed.some(node => node === autofillButton)) return;
+        if (added.length > 0) shouldDetect = true;
       });
       if (shouldDetect) {
         detectLoginForm();

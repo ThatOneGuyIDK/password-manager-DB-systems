@@ -4,9 +4,20 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  applySavedTheme();
   checkAuthAndRender();
   setupEventListeners();
 });
+
+/**
+ * Apply the saved light/dark preference to the quick-access popup.
+ */
+async function applySavedTheme() {
+  const saved = await SecureStorage.getTheme();
+  if (saved === 'light' || saved === 'dark') {
+    document.documentElement.setAttribute('data-theme', saved);
+  }
+}
 
 /**
  * Check auth state and render appropriate UI
@@ -54,11 +65,8 @@ function setupEventListeners() {
   // Export
   document.getElementById('popup-export').addEventListener('click', handleExport);
 
-  // Settings
-  document.getElementById('popup-settings').addEventListener('click', () => {
-    chrome.runtime.openOptionsPage();
-    window.close();
-  });
+  // Settings opens in the same side-panel surface, not a separate page.
+  document.getElementById('popup-settings').addEventListener('click', openSettingsSidebar);
 
   // Logout
   document.getElementById('popup-logout').addEventListener('click', handleLogout);
@@ -79,6 +87,18 @@ function setupEventListeners() {
       performSearch(query);
     }, 300);
   });
+}
+
+/**
+ * Open Settings inside the Chrome side panel.
+ */
+async function openSettingsSidebar() {
+  await chrome.sidePanel.setOptions({
+    path: 'options/options.html',
+    enabled: true
+  });
+  await chrome.sidePanel.open({ windowId: chrome.windows.WINDOW_ID_CURRENT });
+  window.close();
 }
 
 /**
@@ -144,7 +164,7 @@ function createRecentItem(cred) {
 
   const icon = document.createElement('div');
   icon.className = 'recent-item-icon';
-  icon.textContent = getSiteIcon(cred.site_name);
+  icon.innerHTML = getSiteIcon(cred.site_name);
 
   const info = document.createElement('div');
   info.className = 'recent-item-info';
@@ -176,22 +196,10 @@ function createRecentItem(cred) {
 }
 
 /**
- * Get an icon/emoji for a site
+ * Get a standard SVG icon for a site
  */
 function getSiteIcon(siteName) {
-  const name = (siteName || '').toLowerCase();
-  if (name.includes('gmail') || name.includes('mail')) return '📧';
-  if (name.includes('google')) return '🔍';
-  if (name.includes('github')) return '🐙';
-  if (name.includes('twitter') || name.includes('x.com')) return '🐦';
-  if (name.includes('facebook')) return '📘';
-  if (name.includes('amazon')) return '📦';
-  if (name.includes('netflix')) return '🎬';
-  if (name.includes('spotify')) return '🎵';
-  if (name.includes('youtube')) return '📺';
-  if (name.includes('linkedin')) return '💼';
-  if (name.includes('reddit')) return '👽';
-  return '🌐';
+  return '<svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 }
 
 /**

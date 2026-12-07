@@ -17,6 +17,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+AI Disclaimer: AI wrote headers based on UI connection in AIP controller java for handwritten commands to be filled in by hand so that all DB connection was handled by hand and not AI
+**/
+
 /** JDBC operations for the SecureVault MariaDB schema. */
 public class DBFunctionality {
     private final Connection connection;
@@ -173,34 +177,49 @@ public class DBFunctionality {
         }
     }
 
+    //UPDATED to allow users to have discgression of site category
     private long resolveSite(Long siteId, String siteName, String siteUrl, String category)
             throws SQLException {
+        String name = siteName == null ? null : siteName.trim();
+        String url = siteUrl == null ? "" : siteUrl.trim();
+        Long currentCategory = null;
+
         if (siteId != null) {
             try (PreparedStatement ps = connection.prepareStatement(
-                    "SELECT site_id FROM site WHERE site_id = ?")) {
+                    "SELECT name, url, category_id FROM site WHERE site_id = ?")) {
                 ps.setLong(1, siteId);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) return rs.getLong(1);
+                    if (!rs.next()) throw new SQLException("Unknown site");
+                    name = rs.getString("name");
+                    url = rs.getString("url");
+                    long categoryId = rs.getLong("category_id");
+                    currentCategory = rs.wasNull() ? null : categoryId;
                 }
             }
-            throw new SQLException("Unknown site");
         }
-        if (siteName == null || siteName.isBlank()) throw new SQLException("Site name required");
 
+        if (name == null || name.isBlank()) throw new SQLException("Site name required");
+        Long requestedCategory = categoryId(category);
+        if (category != null && !category.isBlank() && requestedCategory == null) {
+            throw new SQLException("Unknown category");
+        }
+        Long catId = requestedCategory != null ? requestedCategory : currentCategory;
         try (PreparedStatement ps = connection.prepareStatement(
-                "SELECT site_id FROM site WHERE LOWER(name) = LOWER(?) ORDER BY site_id LIMIT 1")) {
-            ps.setString(1, siteName.trim());
+                "SELECT site_id FROM site WHERE LOWER(name) = LOWER(?) AND "
+                + (catId == null ? "category_id IS NULL" : "category_id = ?")
+                + " ORDER BY site_id LIMIT 1")) {
+            ps.setString(1, name);
+            if (catId != null) ps.setLong(2, catId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) return rs.getLong("site_id");
             }
         }
 
-        Long catId = categoryId(category);
         try (PreparedStatement ps = connection.prepareStatement(
                 "INSERT INTO site (name, url, category_id) VALUES (?, ?, ?)",
                 Statement.RETURN_GENERATED_KEYS)) {
-            ps.setString(1, siteName.trim());
-            ps.setString(2, siteUrl == null ? "" : siteUrl.trim());
+            ps.setString(1, name);
+            ps.setString(2, url);
             if (catId == null) ps.setNull(3, java.sql.Types.INTEGER);
             else ps.setLong(3, catId);
             ps.executeUpdate();
@@ -209,6 +228,52 @@ public class DBFunctionality {
             }
         }
         throw new SQLException("Could not create site");
+    }
+
+    /**
+     * Find or create a site row for the same site in a different category.
+     * The original/default site row is deliberately never modified.
+     * UPDATED from inital functionality upon smoke testing to allow users to set site category at their own disgression
+     */
+    private long findOrCreateSiteVariant(long currentSiteId, String requestedSiteName,
+                                         long catId) throws SQLException {
+        String name;
+        String url;
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT name, url FROM site WHERE site_id = ?")) {
+            ps.setLong(1, currentSiteId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("Unknown site");
+                name = rs.getString("name");
+                url = rs.getString("url");
+            }
+        }
+        if (requestedSiteName != null && !requestedSiteName.isBlank()) {
+            name = requestedSiteName.trim();
+        }
+
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT site_id FROM site WHERE LOWER(name) = LOWER(?) AND category_id = ? "
+                + "ORDER BY site_id LIMIT 1")) {
+            ps.setString(1, name);
+            ps.setLong(2, catId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return rs.getLong("site_id");
+            }
+        }
+
+        try (PreparedStatement ps = connection.prepareStatement(
+                "INSERT INTO site (name, url, category_id) VALUES (?, ?, ?)",
+                Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, name);
+            ps.setString(2, url == null ? "" : url);
+            ps.setLong(3, catId);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (keys.next()) return keys.getLong(1);
+            }
+        }
+        throw new SQLException("Could not create site variant");
     }
 
     private long procedureAddCredential(long userId, long siteId, String username, String email,
@@ -271,6 +336,8 @@ public class DBFunctionality {
             out.put("expires_at", expiresAt);
             return out;
         } catch (Exception e) {
+            System.err.println("Login database operation failed: " + e); //debugging added at advisment of AI for testing
+            e.printStackTrace(System.err);
             return databaseFailure();
         }
     }
@@ -551,36 +618,48 @@ public class DBFunctionality {
         try {
             return transaction(() -> {
                 long siteId;
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "SELECT site_id FROM credential WHERE cred_id=? AND user_id=? FOR UPDATE")) {
-                    ps.setLong(1, credId); ps.setLong(2, userId);
+                String currentSiteName;
+                Long currentCategoryId = null;
+                try (PreparedStatement ps = connection.prepareStatement("""
+                        SELECT c.site_id, s.name AS site_name, s.category_id
+                        FROM credential c JOIN site s ON s.site_id=c.site_id
+                        WHERE c.cred_id=? AND c.user_id=? FOR UPDATE
+                        """)) {
+                    ps.setLong(1, credId);
+                    ps.setLong(2, userId);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) return failure("Credential not found");
                         siteId = rs.getLong("site_id");
+                        currentSiteName = rs.getString("site_name");
+                        long catId = rs.getLong("category_id");
+                        currentCategoryId = rs.wasNull() ? null : catId;
                     }
                 }
-                if (siteName != null && !siteName.isBlank()) {
+                String requestedSiteName = siteName == null || siteName.isBlank()
+                        ? currentSiteName : siteName.trim();
+                boolean siteNameChanged = siteName != null && !siteName.isBlank()
+                        && !requestedSiteName.equalsIgnoreCase(currentSiteName);
+                if (siteNameChanged) {
                     Long selectedSite = null;
                     try (PreparedStatement ps = connection.prepareStatement(
                             "SELECT site_id FROM site WHERE LOWER(name)=LOWER(?) ORDER BY site_id LIMIT 1")) {
-                        ps.setString(1, siteName.trim());
-                        try (ResultSet rs = ps.executeQuery()) { if (rs.next()) selectedSite = rs.getLong(1); }
+                        ps.setString(1, requestedSiteName);
+                        try (ResultSet rs = ps.executeQuery()) { if (rs.next()) selectedSite = rs.getLong("site_id"); }
                     }
                     if (selectedSite == null) return failure("Choose an existing site; site URL is required to create one");
                     siteId = selectedSite;
                     update("UPDATE credential SET site_id=? WHERE cred_id=? AND user_id=?", siteId, credId, userId);
                 }
-                if (category != null && !category.isBlank()) {
-                    Long catId = categoryId(category);
-                    if (catId == null) return failure("Unknown category");
-                    int otherOwners;
-                    try (PreparedStatement ps = connection.prepareStatement(
-                            "SELECT COUNT(DISTINCT user_id) FROM credential WHERE site_id=? AND user_id<>?")) {
-                        ps.setLong(1, siteId); ps.setLong(2, userId);
-                        try (ResultSet rs = ps.executeQuery()) { rs.next(); otherOwners = rs.getInt(1); }
-                    }
-                    if (otherOwners > 0) return failure("This site is shared; its category cannot be changed here");
-                    update("UPDATE site SET category_id=? WHERE site_id=?", catId, siteId);
+                Long requestedCategory = categoryId(category); //Updated to allow for user to update credential category (had help from AI for expanded functionality)
+                if (category != null && !category.isBlank() && requestedCategory == null) {
+                    return failure("Unknown category");
+                }
+                boolean categoryChanged = category != null && !category.isBlank()
+                        && requestedCategory != null
+                        && (currentCategoryId == null || currentCategoryId.longValue() != requestedCategory.longValue());
+                if (categoryChanged) {
+                    siteId = findOrCreateSiteVariant(siteId, requestedSiteName, requestedCategory);
+                    update("UPDATE credential SET site_id=? WHERE cred_id=? AND user_id=?", siteId, credId, userId);
                 }
                 if (username != null || email != null) {
                     String sql = """
@@ -680,11 +759,19 @@ public class DBFunctionality {
         String sql = """
             SELECT s.site_id, s.name AS site_name, s.url, s.category_id, cat.category_name
             FROM site s LEFT JOIN category cat ON cat.category_id=s.category_id
-            ORDER BY s.name
             """;
         try {
+            // A site can have several category variants. Keep the original/default
+            // row (lowest site_id) for the site picker while leaving every variant
+            // in `site`; per-credential `site_id` retains its chosen category.
+            java.util.List<Map<String, Object>> rows = queryRows(sql + " ORDER BY s.name, s.site_id", List.of());
+            java.util.Map<String, Map<String, Object>> uniqueSites = new java.util.LinkedHashMap<>();
+            for (Map<String, Object> row : rows) {
+                String name = String.valueOf(row.getOrDefault("site_name", ""));
+                uniqueSites.putIfAbsent(name.toLowerCase(java.util.Locale.ROOT), row);
+            }
             Map<String, Object> out = success();
-            out.put("sites", queryRows(sql, List.of()));
+            out.put("sites", new java.util.ArrayList<>(uniqueSites.values()));
             return out;
         } catch (SQLException e) { return databaseFailure(); }
     }

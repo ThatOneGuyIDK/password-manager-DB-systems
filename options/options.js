@@ -4,6 +4,7 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
+  applySavedTheme();
   checkAuthStatus();
   setupTabNavigation();
   setupEventListeners();
@@ -14,6 +15,16 @@ document.addEventListener('DOMContentLoaded', () => {
   startSessionExpiryWatcher();
   watchSessionRemoval();
 });
+
+/**
+ * Apply the saved light/dark preference to Settings.
+ */
+async function applySavedTheme() {
+  const saved = await SecureStorage.getTheme();
+  if (saved === 'light' || saved === 'dark') {
+    document.documentElement.setAttribute('data-theme', saved);
+  }
+}
 
 /**
  * Check if user is authenticated
@@ -87,10 +98,12 @@ function setupTabNavigation() {
  * Setup event listeners
  */
 function setupEventListeners() {
-  // Back button
-  document.getElementById('back-to-panel').addEventListener('click', () => {
-    chrome.sidePanel.open({ windowId: chrome.windows.WINDOW_ID_CURRENT });
-    window.close();
+  // Back button switches the side panel back to the vault.
+  document.getElementById('back-to-panel').addEventListener('click', async () => {
+    await chrome.sidePanel.setOptions({
+      path: 'panels/credentials.html',
+      enabled: true
+    });
   });
 
   // Account form
@@ -626,6 +639,12 @@ async function savePreferences() {
  */
 async function exportCredentials() {
   try {
+    const masterKey = await ensureUnlockedMasterKey();
+    if (!masterKey) {
+      showToast('Export failed', 'error');
+      return;
+    }
+
     const response = await fetch(
       `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.EXPORT}`,
       {
@@ -636,22 +655,84 @@ async function exportCredentials() {
     );
 
     const data = await response.json();
+    const credentials = data.success && data.exportData
+      ? (data.exportData.credentials || [])
+      : (data.credentials || []);
 
-    if (data.success && data.exportData) {
-      const blob = new Blob([JSON.stringify(data.exportData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `securevault-export-${new Date().toISOString().split('T')[0]}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast('Credentials exported successfully', 'success');
-    } else {
+    if (!data.success) {
       showToast('Export failed', 'error');
+      return;
     }
+
+    const rows = await Promise.all(credentials.map(async (cred) => {
+      const questionsResponse = await fetch(
+        `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.CREDENTIAL_QUESTIONS}`,
+        {
+          method: 'POST',
+          headers: await SecureStorage.authHeaders(),
+          body: JSON.stringify({ credential_id: cred.credential_id })
+        }
+      ).catch(() => null);
+
+      const questionsData = questionsResponse ? await questionsResponse.json().catch(() => ({})) : {};
+      const questions = questionsData.success && questionsData.questions ? questionsData.questions : [];
+      const questionRows = await Promise.all(questions.map(async (q) => ({
+        security_question: q.question || '',
+        security_answer: await decryptExportValue(q.answer_encrypted, masterKey)
+      })));
+
+      return {
+        site_name: cred.site_name || '',
+        url: cred.url || '',
+        category: cred.category_name || '',
+        username: cred.username || '',
+        email: cred.email || '',
+        password: await decryptExportValue(cred.encrypted_password, masterKey),
+        notes: await decryptExportValue(cred.notes, masterKey),
+        security_question: questionRows.map(q => q.security_question).join(' | '),
+        security_answer: questionRows.map(q => q.security_answer).join(' | '),
+        created_at: cred.created_at || '',
+        updated_at: cred.updated_at || ''
+      };
+    }));
+
+    const columns = ['site_name', 'url', 'category', 'username', 'email', 'password', 'notes', 'security_question', 'security_answer', 'created_at', 'updated_at'];
+    const csv = [
+      columns.join(','),
+      ...rows.map(row => columns.map(col => csvEscape(row[col])).join(','))
+    ].join('\\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `securevault-export-${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Credentials exported successfully', 'success');
   } catch (error) {
     showToast('Export failed', 'error');
   }
+}
+
+async function decryptExportValue(value, masterKey) {
+  if (!value) return '';
+  try {
+    if (typeof value === 'string' && CryptoUtils.parseEncryptedValue(value)) {
+      return await CryptoUtils.decryptValue(value, masterKey);
+    }
+    if (typeof value === 'object') {
+      return await CryptoUtils.decryptValue(JSON.stringify(value), masterKey);
+    }
+    return value;
+  } catch {
+    return '';
+  }
+}
+
+function csvEscape(value) {
+  const s = value == null ? '' : String(value);
+  return /[",\\n\\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 /**

@@ -16,15 +16,15 @@
         <img src="../icons/lockIcon.png" alt="SecureVault">
         <h1>SecureVault Settings</h1>
       </div>
-      <button id="back-to-panel" class="btn btn-secondary">← Back</button>
+      <button id="back-to-panel" class="btn btn-secondary">Back</button>
     </header>
 
     <!-- Navigation Tabs -->
     <nav class="settings-nav">
-      <button class="settings-tab active" data-tab="account">👤 Account</button>
-      <button class="settings-tab" data-tab="security">🔒 Security</button>
-      <button class="settings-tab" data-tab="preferences">⚙️ Preferences</button>
-      <button class="settings-tab" data-tab="data">📦 Data</button>
+      <button class="settings-tab active" data-tab="account">Account</button>
+      <button class="settings-tab" data-tab="security">Security</button>
+      <button class="settings-tab" data-tab="preferences">Preferences</button>
+      <button class="settings-tab" data-tab="data">Data</button>
     </nav>
 
     <!-- Account Tab -->
@@ -161,8 +161,8 @@
     <div class="settings-tab-content hidden" id="tab-data">
       <div class="settings-card">
         <h2 class="card-title">Export Credentials</h2>
-        <p class="card-description">Download all your credentials as an encrypted JSON file</p>
-        <button id="export-credentials" class="btn btn-primary">📤 Export All Credentials</button>
+        <p class="card-description">Download decrypted credentials as a CSV list</p>
+        <button id="export-credentials" class="btn btn-primary"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg> Export All Credentials</button>
       </div>
 
       <div class="settings-card">
@@ -172,13 +172,13 @@
           <label for="import-file" class="form-label">Select file</label>
           <input type="file" id="import-file" class="form-input" accept=".json">
         </div>
-        <button id="import-credentials" class="btn btn-secondary">📥 Import Credentials</button>
+        <button id="import-credentials" class="btn btn-secondary">Import Credentials</button>
       </div>
 
       <div class="settings-card danger-zone">
         <h2 class="card-title">Danger Zone</h2>
         <p class="card-description">These actions cannot be undone</p>
-        <button id="clear-local-data" class="btn btn-danger">🗑️ Remove Local Vault</button>
+        <button id="clear-local-data" class="btn btn-danger">Remove Local Vault</button>
         <p class="danger-description">This deletes the encrypted master key from this device and signs you out. Cloud data is not deleted, but you will need your saved master key to access it again. Use this only when switching accounts on this device.</p>
       </div>
     </div>

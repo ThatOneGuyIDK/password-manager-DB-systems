@@ -23,7 +23,7 @@
 
 /* ===== Dark Mode Variables (Lighter Orange + Dark Gray) ===== */
 [data-theme="dark"],
-:root {
+:root:not([data-theme]) {
   --primary-color: #ff8c42;
   --primary-dark: #e07a2e;
   --primary-light: #ffa96d;
@@ -44,9 +44,9 @@
   --sidebar-width: 400px;
 }
 
-/* Auto-detect system theme preference when no theme is set */
+/* Auto-detect system theme preference only when no explicit theme is set */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme]) {
     --primary-color: #e8731a;
     --primary-dark: #c95e14;
     --primary-light: #f2934a;
@@ -447,6 +447,22 @@ body {
   padding-bottom: 0.5rem;
 }
 
+.category-dropdown { position: relative; width: 100%; }
+.category-value[hidden] { display: none !important; }
+.category-dropdown-toggle,
+.category-option { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; }
+.category-dropdown-toggle { min-height: 42px; padding: 9px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--background-medium); color: var(--text-primary); cursor: pointer; }
+.category-dropdown-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.category-dropdown-list { position: absolute; z-index: 40; top: calc(100% + 5px); left: 0; right: 0; max-height: 240px; margin: 0; padding: 5px; list-style: none; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px; background: var(--background-medium); box-shadow: 0 12px 28px rgba(0,0,0,.24); }
+.category-dropdown-list[hidden] { display: none; }
+.category-option { min-height: 38px; padding: 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); cursor: pointer; }
+.category-option:hover, .category-option:focus { background: var(--background-light); outline: none; }
+.category-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 18px; width: 18px; height: 18px; color: var(--primary-color); }
+.category-icon svg { width: 18px; height: 18px; }
+.category-chevron { display: inline-flex; flex: 0 0 16px; }
+.filter-chip .category-icon { width: 15px; height: 15px; flex-basis: 15px; }
+.filter-chip .category-icon svg { width: 15px; height: 15px; }
+
 .filter-chip {
   padding: 0.5rem 1rem;
   background: var(--background-light);
@@ -665,3 +681,13 @@ body {
 .align-center { align-items: center; }
 .gap-1 { gap: 0.5rem; }
 .hidden { display: none; }
+
+
+/* Credential security questions: embedded scrolling list */
+.security-questions-block { margin: 12px 0; }
+.security-questions-scroll { max-height: 220px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px; }
+.credential-security-question { padding: 8px 0; border-bottom: 1px solid var(--border-color); }
+.credential-security-question:last-child { border-bottom: 0; }
+.credential-security-question .detail-label { display: block; margin-bottom: 6px; }
+.security-answer-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.security-answer { flex: 1; overflow-wrap: anywhere; }
