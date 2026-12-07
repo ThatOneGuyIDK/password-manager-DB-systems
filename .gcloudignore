@@ -1,0 +1,14 @@
+.gcloudignore
+.git/
+#!include:.gitignore
+
+.env
+.env.*
+!.env.example
+
+*.sql
+.gradle/
+build/
+.idea/
+.vscode/
+node_modules/

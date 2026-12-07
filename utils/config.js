@@ -5,7 +5,7 @@
 
 const API_CONFIG = {
   // Base URL for the Java backend (local now, GCP-hosted later)
-  BASE_URL: 'http://localhost:8080/api', // Change to your deployed Java backend URL
+  BASE_URL: 'https://securevault-backend-565075256103.us-east4.run.app/api', // Change to your deployed Java backend URL
 
   // API endpoints (Java REST)
   ENDPOINTS: {
